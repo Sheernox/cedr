@@ -2,6 +2,28 @@
 
 Every release of the `cedr` CLI, newest first. The GitHub release notes for a version are its entry here. The design contracts are [docs/route.md](docs/route.md) (Route and the MCP server), [docs/council.md](docs/council.md) (Council), [docs/design.md](docs/design.md) (Guard), [docs/sync.md](docs/sync.md) (Sync), [docs/monitor.md](docs/monitor.md) (Monitor), [docs/compare.md](docs/compare.md) (Compare), [docs/bench.md](docs/bench.md) (Bench), [docs/doctor.md](docs/doctor.md), [docs/update.md](docs/update.md) and [docs/telemetry.md](docs/telemetry.md); the user guides are at [cedr.dev/docs](https://cedr.dev/docs).
 
+## v0.16.1 (2026-12-01)
+
+<img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.16.1.png" alt="cedr v0.16.1: current prices" width="770">
+
+**v0.16.1** · 2 changes from 1 contributor
+
+### Highlights
+**Gemini 4 Carbon and Argon cost what Google now charges.** Monitor and Bench price `gemini-4-carbon` and `gemini-4-argon` at $4 per million input tokens, $20 output and $0.20 cached input, Google's list prices from 2026-12-01. The table holds one price per model, so reports price earlier usage of both models at the new rate too.
+
+### Fixes
+- **Gemini pricing:** `gemini-4-carbon` and `gemini-4-argon` move from $2, $10 and $0.10 to $4, $20 and $0.20 per million tokens; cache writes stay at the input rate.
+
+<details>
+<summary>Full changelog</summary>
+
+#### What's Changed
+* fix(monitor): price gemini 4 carbon and argon at google's december list prices
+* chore(release): price gemini 4 carbon and argon at google's december list prices as cedr 0.16.1
+
+**Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.16.0...v0.16.1
+</details>
+
 ## v0.16.0 (2026-11-22)
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.16.0.png" alt="cedr v0.16.0: full coverage" width="770">
