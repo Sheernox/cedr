@@ -554,6 +554,15 @@ impl RouteServer {
             let mut p = session
                 .context()
                 .pick(&a.route, size, &a.avoid.unwrap_or_default())?;
+            // A stop has no delegates, as kept work does; returned as an error, an agent following instructions
+            // written before stops existed reports it instead of doing the work itself (docs/route.md, MCP tools).
+            if p.stop {
+                return Err(cedr_route::Error::Usage(format!(
+                    "stop: {} ({}); ask the user before doing this work",
+                    p.route,
+                    p.reason.as_deref().unwrap_or("no granted delegate")
+                )));
+            }
             history::link_pick(
                 &history::default_path(),
                 &session.loaded.config,

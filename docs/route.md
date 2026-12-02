@@ -455,4 +455,4 @@ Sync destinations and machine settings come from `--config`, `$CEDR_ROUTES`, or 
 | `guard_verify` | `path?` | [Guard verify report](design.md#local-mcp-tools) |
 | `guard_outdated` | `path?`, `fail_on?` | [Guard npm update report](design.md#local-mcp-tools) |
 
-Errors return as tool errors with the same message the CLI prints.
+Errors return as tool errors with the same message the CLI prints. A `route_pick` that stops (see Grants) is a tool error too, with the `stop:` line as its message, so an agent never reads its empty delegate list as keeping the work.

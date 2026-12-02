@@ -6,12 +6,12 @@ Every release of the `cedr` CLI, newest first. The GitHub release notes for a ve
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.17.0.png" alt="cedr v0.17.0: security routing" width="770">
 
-**v0.17.0** · 4 changes from 1 contributor
+**v0.17.0** · 5 changes from 1 contributor
 
 ### Highlights
 **Security work goes only to accounts a vendor approved for it.** Vendors gate cyber capability by account: Anthropic's Cyber Verification Program, OpenAI's Daybreak and Google's Fairwind. A machine now declares what its accounts hold as grants, `cyber.defense` and `cyber.offense`, under `[machine] grants` in its own `routes.toml`. A candidate with `requires` is skipped as `ungranted` on a machine without the grant. Cedr never checks a grant by sending a model a request. See [docs/route.md](docs/route.md), Grants.
 
-**A pick can stop and ask.** A route with `requires` gates the orchestrator too: when no granted delegate is free and the orchestrator lacks the grant, `cedr route pick` prints `stop:` and exits `4` (JSON `"stop": true`) instead of keeping the work. This also applies when the route is switched off.
+**A pick can stop and ask.** A route with `requires` gates the orchestrator too: when no granted delegate is free and the orchestrator lacks the grant, `cedr route pick` prints `stop:` and exits `4` (JSON `"stop": true`) instead of keeping the work. This also applies when the route is switched off. Over MCP, `route_pick` returns a stop as a tool error with the `stop:` line, so an agent never reads its empty delegate list as keeping the work.
 **Upgrade step:** scripts that treat every non-zero pick as "keep the work" should handle exit 4 as "ask the user".
 
 **A security council.** A council route can set `focus = "security"`: the `cedr council run` brief and `cedr council skill --focus security` add a security checklist asking for an exploit scenario with every finding, and findings may carry a CWE id that SARIF and GitLab output use.
@@ -33,6 +33,7 @@ Every release of the `cedr` CLI, newest first. The GitHub release notes for a ve
 * docs(council): a declined review is complete and never replaced in the same run
 * feat(route): route security work by each account's cyber access
 * chore(release): cedr 0.17.0 routes security work by cyber access
+* fix(route): return a stopped pick as an mcp tool error
 
 **Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.16.1...v0.17.0
 </details>

@@ -142,6 +142,40 @@ grants = {{ codex = [{grants}] }}
         Some(1),
         "a granted orchestrator keeps disabled work"
     );
+
+    // Over MCP a stop is a tool error, so an agent with older instructions never reads it as keeping the work.
+    write(true, "");
+    let mut child = s
+        .command(&["mcp"])
+        .env("CEDR_ROUTES", &path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    for msg in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "route_pick", "arguments": {"route": "test"}}}),
+    ] {
+        writeln!(stdin, "{msg}").unwrap();
+    }
+    let reply = loop {
+        let v: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        if v["id"] == 2 {
+            break v;
+        }
+    };
+    drop(stdin);
+    let _ = child.wait();
+    assert_eq!(reply["result"]["isError"], true);
+    assert!(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("stop: test (no granted delegate")
+    );
 }
 
 #[test]
