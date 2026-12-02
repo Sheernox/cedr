@@ -41,6 +41,13 @@ fn absent_with(
         .as_ref()
         .map(|m| m.skip.as_slice())
         .unwrap_or_default();
+    for name in config.machine.iter().flat_map(|m| m.grants.keys()) {
+        if !config.harnesses.contains_key(name) {
+            warnings.push(format!(
+                "machine.grants names {name:?}, which the routes do not define"
+            ));
+        }
+    }
     for name in skip {
         match config.harness_for(name) {
             Some(id) => {

@@ -27,6 +27,7 @@ pub enum Verdict {
     Reworked,
     Redone,
     Rejected,
+    Refused,
 }
 
 impl Verdict {
@@ -36,8 +37,9 @@ impl Verdict {
             "reworked" => Ok(Verdict::Reworked),
             "redone" => Ok(Verdict::Redone),
             "rejected" => Ok(Verdict::Rejected),
+            "refused" => Ok(Verdict::Refused),
             _ => Err(Error::Usage(format!(
-                "verdict {s:?} is not accepted, reworked, redone or rejected"
+                "verdict {s:?} is not accepted, reworked, redone, rejected or refused"
             ))),
         }
     }
@@ -86,6 +88,8 @@ enum Record {
         quorum: usize,
         block: Severity,
         reviewers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        declined: Vec<String>,
         groups: BTreeMap<Severity, usize>,
         findings: BTreeMap<String, usize>,
     },
@@ -441,6 +445,7 @@ fn append_council(
         quorum: merged.quorum,
         block: merged.block,
         reviewers: merged.reviewers.clone(),
+        declined: merged.declined.keys().cloned().collect(),
         groups,
         findings,
     }];
@@ -519,6 +524,7 @@ pub struct StatRow {
     pub reworked: usize,
     pub redone: usize,
     pub rejected: usize,
+    pub refused: usize,
     pub verdicts: usize,
     pub accepted_pct: Option<f64>,
     pub median_minutes: Option<f64>,
@@ -619,6 +625,7 @@ pub fn stats(
                 Verdict::Reworked => row.reworked += 1,
                 Verdict::Redone => row.redone += 1,
                 Verdict::Rejected => row.rejected += 1,
+                Verdict::Refused => row.refused += 1,
             }
             row.verdicts += 1;
             if let (Ok(start), Ok(end)) = (
@@ -853,6 +860,7 @@ mod tests {
 
     fn pick(ids: &[&str], target: &str) -> Pick {
         Pick {
+            stop: false,
             route: "review.code".into(),
             work: String::new(),
             role: "review".into(),
@@ -869,6 +877,7 @@ mod tests {
             delegates: ids
                 .iter()
                 .map(|id| Delegate {
+                    requires: Vec::new(),
                     spare_for: None,
                     id: id.to_string(),
                     target: target.into(),
@@ -966,7 +975,7 @@ mod tests {
         let mut p = pick(&["draft"], "codex/sol");
         p.run = Some("r-plan".into());
         record_pick(&path, &p, Size::Small, now()).unwrap();
-        let reports = vec![Report::from_json(serde_json::json!({"member":"a","findings":[{"file":"private.rs","line":1,"severity":"P1","claim":"private claim"},{"file":"other.rs","line":10,"severity":"P3","claim":"advisory"}]}),None).unwrap(),Report {spare_for:None,member:"b".into(),pick:None,score:None,findings:vec![],ended:true}];
+        let reports = vec![Report::from_json(serde_json::json!({"member":"a","findings":[{"file":"private.rs","line":1,"severity":"P1","claim":"private claim"},{"file":"other.rs","line":10,"severity":"P3","claim":"advisory"}]}),None).unwrap(),Report {declined:None,spare_for:None,member:"b".into(),pick:None,score:None,findings:vec![],ended:true}];
         let settings = Settings {
             quorum: 2,
             block: Severity::P1,
@@ -979,6 +988,7 @@ mod tests {
         record_council(&path, &mut first, Some("review"), Some("r-plan"), now()).unwrap();
         let clean = vec![
             Report {
+                declined: None,
                 spare_for: None,
                 member: "a".into(),
                 pick: None,
@@ -987,6 +997,7 @@ mod tests {
                 ended: true,
             },
             Report {
+                declined: None,
                 spare_for: None,
                 member: "b".into(),
                 pick: None,

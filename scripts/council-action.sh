@@ -31,6 +31,8 @@ cd -- "${INPUT_PATH:-.}"
 base=${INPUT_COUNCIL_BASE:-}
 args=(council run --format github --require-api-keys --timeout "${INPUT_COUNCIL_TIMEOUT:-900}"
       --out "$work/reports" --report-json "$work/merged.json")
+read -r -a grants <<< "${INPUT_COUNCIL_GRANTS:-}"
+for grant in "${grants[@]}"; do args+=("--grant=$grant"); done
 if [ "$COUNCIL_EVENT" = pull_request ]; then
   [ -n "${COUNCIL_HEAD:-}" ] && [ -n "${COUNCIL_BASE_REF:-}" ] ||
     fail "the event must supply the pull request's head commit and base branch"

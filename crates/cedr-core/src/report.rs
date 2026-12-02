@@ -59,6 +59,7 @@ impl GitlabSeverity {
 /// `/` separators and may be empty when no file is known; `line` is 1-based when known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputFinding {
+    pub tags: Vec<String>,
     pub rule_id: String,
     pub rule_description: String,
     pub level: OutputLevel,
@@ -75,6 +76,7 @@ impl From<&crate::finding::Finding> for OutputFinding {
             Severity::Warning => (OutputLevel::Warning, GitlabSeverity::Minor),
         };
         Self {
+            tags: Vec::new(),
             rule_id: f.rule.as_str().to_string(),
             rule_description: f.rule.description().to_string(),
             level,
@@ -122,6 +124,9 @@ pub fn sarif_value(findings: &[OutputFinding], tool_version: &str) -> Value {
                 "level": f.level.as_str(),
                 "message": {"text": f.message},
             });
+            if !f.tags.is_empty() {
+                result["properties"] = json!({"tags": f.tags});
+            }
             if !f.path.is_empty() {
                 let mut physical = json!({"artifactLocation": {"uri": f.path}});
                 if let Some(line) = f.line {
@@ -163,7 +168,7 @@ pub fn gitlab_value(findings: &[OutputFinding]) -> Value {
             .iter()
             .map(|f| {
                 json!({
-                    "description": f.message,
+                    "description": if f.tags.is_empty() { f.message.clone() } else { format!("{} ({})", f.message, f.tags.join(", ")) },
                     "check_name": f.rule_id,
                     "fingerprint": fingerprint(f),
                     "severity": f.gitlab_severity.as_str(),
@@ -299,6 +304,7 @@ mod tests {
     #[test]
     fn note_level_maps_to_sarif_note_and_github_notice() {
         let f = OutputFinding {
+            tags: Vec::new(),
             rule_id: "P3".into(),
             rule_description: "Council review finding (P3)".into(),
             level: OutputLevel::Note,

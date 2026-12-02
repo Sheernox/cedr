@@ -18,10 +18,22 @@ mod runner;
 
 const PROCEDURE: &str = include_str!("council-skill.md");
 
+pub(crate) fn procedure(security: bool) -> String {
+    let mut text = PROCEDURE.to_owned();
+    if security {
+        text.push_str("\n## Security review\n\nCheck authentication and authorization, injection, secrets and credentials, cryptography, server-side request forgery, deserialization, path handling, dependency and supply-chain changes, and data exposure in logs and errors. Every finding needs an exploit scenario a reader could follow: the preconditions, the steps an attacker takes and the impact. Append its CWE when one fits (` - CWE-<n>`). Find and explain weaknesses in the change; do not write working exploits.\n");
+    }
+    text
+}
+
 #[derive(Subcommand)]
 pub enum CouncilCommand {
     /// Print the Council procedure as Markdown
-    Skill,
+    Skill {
+        /// Add a security review checklist
+        #[arg(long, value_parser = ["security"])]
+        focus: Option<String>,
+    },
     /// Name the members to start for a council route
     Plan {
         route: String,
@@ -126,6 +138,13 @@ fn council_findings(m: &Merged) -> Vec<cedr_core::report::OutputFinding> {
                 format!("{} (reported by {})", g.headline(), g.members.join(", "))
             };
             OutputFinding {
+                tags: g
+                    .findings
+                    .iter()
+                    .filter_map(|f| f.cwe.clone())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
                 rule_description: format!("Council review finding ({severity})"),
                 rule_id: severity,
                 level,
@@ -267,14 +286,23 @@ pub fn print_merged(m: &Merged, format: MergeFormat) {
             council::END_MARKER
         );
     }
+    for (member, reason) in &m.declined {
+        println!("declined: {member} ({reason})");
+    }
     for g in &m.groups {
         println!(
-            "{:?} {}:{} [{}] {}",
+            "{:?} {}:{} [{}] {}{}",
             g.severity,
             g.file,
             g.line,
             g.members.join(", "),
-            g.headline()
+            g.headline(),
+            g.findings
+                .iter()
+                .min_by_key(|f| f.severity)
+                .and_then(|f| f.cwe.as_deref())
+                .map(|s| format!(" {s}"))
+                .unwrap_or_default()
         );
         if g.findings.len() > 1 {
             for f in &g.findings {
@@ -309,8 +337,8 @@ pub fn gate_code(gate: Gate) -> ExitCode {
 pub fn run(command: CouncilCommand, config: &route::ConfigArg) -> Result<ExitCode> {
     let config = config.path();
     match command {
-        CouncilCommand::Skill => {
-            print!("{PROCEDURE}");
+        CouncilCommand::Skill { focus } => {
+            print!("{}", procedure(focus.is_some()));
             Ok(ExitCode::SUCCESS)
         }
         CouncilCommand::Run(args) => runner::run(args, config),

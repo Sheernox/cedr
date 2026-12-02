@@ -381,6 +381,17 @@ pub fn snapshot(session: &Session, sync: &Sync) -> Result<Value> {
         "stale": session.stale.iter().take(16).collect::<Vec<_>>(),
         "plans": plans,
     });
+    let grants: Vec<_> = ctx
+        .config
+        .grant_rows()
+        .into_iter()
+        .filter(|r| !r.grants.is_empty())
+        .take(16)
+        .map(|r| json!({"harness": clip(r.harness, 64), "grants": r.grants}))
+        .collect();
+    if !grants.is_empty() {
+        snapshot["grants"] = grants.into();
+    }
     // Keep Route's wire order stable when Sync enables insertion-ordered JSON merging.
     snapshot.sort_all_objects();
     Ok(snapshot)
@@ -445,7 +456,7 @@ pub fn lock() -> Result<Option<Lock>> {
     lock_at(&state_file("route-sync.lock"), SystemTime::now())
 }
 
-fn lock_at(path: &Path, now: SystemTime) -> Result<Option<Lock>> {
+pub(crate) fn lock_at(path: &Path, now: SystemTime) -> Result<Option<Lock>> {
     lock_stale_after(path, now, LOCK_STALE)
 }
 

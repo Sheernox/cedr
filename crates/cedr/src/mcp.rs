@@ -67,7 +67,21 @@ pub struct ManualArgs {
 #[derive(JsonSchema)]
 #[schemars(crate = "rmcp::schemars", deny_unknown_fields)]
 #[allow(dead_code)]
-struct ReportSchema {
+#[schemars(untagged)]
+enum ReportSchema {
+    Review(ReviewSchema),
+    Decline {
+        member: String,
+        pick: Option<String>,
+        spare_for: Option<String>,
+        declined: String,
+    },
+}
+
+#[derive(JsonSchema)]
+#[schemars(crate = "rmcp::schemars", deny_unknown_fields)]
+#[allow(dead_code)]
+struct ReviewSchema {
     /// <harness>/<model>
     member: String,
     /// Pick id of this member's review
@@ -89,6 +103,7 @@ struct FindingSchema {
     severity: SeveritySchema,
     claim: String,
     scenario: Option<String>,
+    cwe: Option<String>,
 }
 
 #[derive(JsonSchema)]
@@ -99,6 +114,20 @@ enum SeveritySchema {
     P1,
     P2,
     P3,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct SkillArgs {
+    /// Add the security checklist
+    focus: Option<SkillFocus>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+#[schemars(crate = "rmcp::schemars")]
+enum SkillFocus {
+    Security,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -129,7 +158,7 @@ pub struct MergeArgs {
 pub struct VerdictArgs {
     /// Pick id from the route tag, e.g. "p-1a2b3c4d5e6f"
     id: String,
-    /// accepted, reworked, redone or rejected
+    /// accepted, reworked, redone, rejected or refused
     verdict: String,
     /// The orchestrator's task id for the delegated work
     task: Option<String>,
@@ -699,6 +728,28 @@ impl RouteServer {
         blocking(move || Ok(json(me.session(None)?.context().show(&a.route)?))).await
     }
 
+    #[tool(description = "The grants declared on this machine for each defined harness.")]
+    async fn route_grants(&self) -> CallToolResult {
+        let me = self.clone();
+        blocking(move || {
+            let loaded = Session::config_only(me.config.as_deref(), &crate::route::cwd()?)?;
+            for warning in loaded.warnings {
+                eprintln!("cedr: {warning}");
+            }
+            Ok(json(loaded.config.grant_rows()))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The Council procedure as Markdown, optionally including the security checklist."
+    )]
+    async fn council_skill(&self, Parameters(a): Parameters<SkillArgs>) -> CallToolResult {
+        CallToolResult::success(vec![ContentBlock::text(crate::council::procedure(
+            a.focus.is_some(),
+        ))])
+    }
+
     #[tool(description = "The model ids each harness offers, for use in targets.")]
     async fn route_models(&self) -> CallToolResult {
         let me = self.clone();
@@ -753,6 +804,9 @@ mod tests {
         if let Some(r) = schema["$ref"].as_str() {
             let name = r.trim_start_matches("#/$defs/");
             return valid(&root["$defs"][name], root, v);
+        }
+        if let Some(options) = schema["anyOf"].as_array() {
+            return options.iter().any(|s| valid(s, root, v));
         }
         let kind = match v {
             Value::Null => "null",

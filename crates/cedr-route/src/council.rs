@@ -45,12 +45,13 @@ pub struct Finding {
     pub claim: String,
     #[serde(default)]
     pub scenario: Option<String>,
+    pub cwe: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub spare_for: Option<String>,
     /// May be absent in a JSON report when the `<member>=<path>` argument names it.
     #[serde(default)]
@@ -61,17 +62,26 @@ pub struct Report {
     /// decides it.
     #[serde(default)]
     pub score: Option<f64>,
+    pub declined: Option<String>,
     /// Required, so a report that lost its findings is an error rather than a clean review.
     pub findings: Vec<Finding>,
-    /// Whether the report is known to be whole: JSON that parsed, or text whose last line is
-    /// [`END_MARKER`]. Only a strict merge reads it.
+    /// A valid decline, parsed JSON, or a text review ending with [`END_MARKER`].
     #[serde(skip)]
     pub ended: bool,
 }
 
 impl Report {
     /// A JSON report; `member` overrides the report's own when given.
-    pub fn from_json(doc: Value, member: Option<&str>) -> Result<Report> {
+    pub fn from_json(mut doc: Value, member: Option<&str>) -> Result<Report> {
+        if let Some(value) = doc.get("declined") {
+            if doc.get("findings").is_some() || doc.get("score").is_some() {
+                return Err(Error::Usage(
+                    "a decline cannot contain findings or a score".into(),
+                ));
+            }
+            validate_decline(value.as_str().unwrap_or_default())?;
+            doc["findings"] = Value::Array(Vec::new());
+        }
         let mut report: Report = serde_json::from_value(doc)
             .map_err(|e| Error::Usage(format!("not a council report: {e}")))?;
         if let Some(m) = member {
@@ -85,6 +95,15 @@ impl Report {
                 "{} scored {score}; a score is 0 to 10",
                 report.member
             )));
+        }
+        if report
+            .findings
+            .iter()
+            .any(|f| f.cwe.as_deref().is_some_and(|s| !valid_cwe(s)))
+        {
+            return Err(Error::Usage(
+                "cwe must be CWE- followed by 1 to 5 digits".into(),
+            ));
         }
         report.score = report.score.map(|s| if s == 0.0 { 0.0 } else { s });
         // A JSON document that parsed cannot have been cut off.
@@ -112,17 +131,21 @@ impl Report {
             return Err(Error::Usage("the report is empty".into()));
         }
         let mut findings = vec![];
+        let mut declined = None;
         let mut no_findings = false;
         for (i, raw) in text.lines().enumerate() {
             let line = unwrap_line(raw);
-            if line
+            if let Some(f) = parse_line(line) {
+                findings.push(f);
+            } else if let Some(reason) = decline_reason(line) {
+                validate_decline(reason)?;
+                declined = Some(reason.to_string());
+            } else if line
                 .trim_matches(['*', '_', '`'])
                 .trim_end_matches('.')
                 .eq_ignore_ascii_case("no findings")
             {
                 no_findings = true;
-            } else if let Some(f) = parse_line(line) {
-                findings.push(f);
             } else if looks_like_finding(line)
                 && !(raw.trim_start().starts_with("> #")
                     && !SEPARATORS.iter().any(|sep| line.contains(sep)))
@@ -151,7 +174,15 @@ impl Report {
                 .last()
                 .flatten()
         };
-        if !interrupted && findings.is_empty() && score.is_none() && !no_findings {
+        if declined.is_some() && !findings.is_empty() {
+            return Err(Error::Usage("a decline cannot contain findings".into()));
+        }
+        if declined.is_none()
+            && !interrupted
+            && findings.is_empty()
+            && score.is_none()
+            && !no_findings
+        {
             return Err(Error::Usage(
                 "no findings, no `Score: <n>/10` line and no `No findings.` line: a failed or cut-off reply is not a clean review".into(),
             ));
@@ -160,11 +191,54 @@ impl Report {
             spare_for: None,
             member: member.to_string(),
             pick: None,
-            score,
+            score: score.filter(|_| declined.is_none()),
+            ended: declined.is_some() || (ended && !interrupted),
+            declined,
             findings,
-            ended: ended && !interrupted,
         })
     }
+}
+
+/// Markdown may wrap the label, its colon or the entire decline. Leave the reason's own punctuation intact.
+fn decline_reason(line: &str) -> Option<&str> {
+    for mark in ["**", "__", "`", ""] {
+        let Some((label, reason)) = line.strip_prefix(mark).and_then(|s| s.split_once(':')) else {
+            continue;
+        };
+        if label
+            .strip_suffix(mark)
+            .is_some_and(|s| s.eq_ignore_ascii_case("declined"))
+        {
+            return Some(reason.trim());
+        }
+        if label.eq_ignore_ascii_case("declined")
+            && let Some(reason) = reason
+                .strip_prefix(mark)
+                .or_else(|| reason.strip_suffix(mark))
+        {
+            return Some(reason.trim());
+        }
+    }
+    None
+}
+
+fn validate_decline(reason: &str) -> Result<()> {
+    if reason.trim().is_empty()
+        || reason.chars().count() > 200
+        || reason
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(Error::Usage(
+            "declined needs a reason on one line of at most 200 characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn valid_cwe(s: &str) -> bool {
+    s.strip_prefix("CWE-")
+        .is_some_and(|n| (1..=5).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The end marker, allowing the Markdown a reply may wrap it in and any case.
@@ -299,6 +373,13 @@ fn text_fields(line: &str) -> Option<(&str, Severity, &str)> {
 fn parse_line(line: &str) -> Option<Finding> {
     let (at, severity, rest) = text_fields(line)?;
     let (file, line_no) = location(at)?;
+    let (rest, cwe) = SEPARATORS
+        .iter()
+        .find_map(|sep| {
+            let (before, suffix) = rest.rsplit_once(sep)?;
+            valid_cwe(suffix.trim()).then(|| (before, Some(suffix.trim().to_owned())))
+        })
+        .unwrap_or((rest, None));
     let split = SEPARATORS
         .iter()
         .filter_map(|sep| rest.find(sep).map(|i| (i, sep.len())))
@@ -322,6 +403,7 @@ fn parse_line(line: &str) -> Option<Finding> {
         line: line_no,
         severity,
         claim,
+        cwe,
         scenario,
     })
 }
@@ -463,6 +545,7 @@ pub struct MemberFinding {
     pub line: u64,
     pub claim: String,
     pub scenario: Option<String>,
+    pub cwe: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -515,6 +598,7 @@ pub struct Merged {
     /// Strict only: members whose text report lacks the end marker, so it may have been cut off.
     /// They are not reviewers, but their findings still count.
     pub incomplete_reports: Vec<String>,
+    pub declined: BTreeMap<String, String>,
 }
 
 /// The Markdown revision brief (docs/council.md, Critique and revise): every group in merge order
@@ -563,26 +647,24 @@ pub fn merge(reports: &[Report], settings: Settings) -> Merged {
     } = settings;
     // A report that may have been cut off cannot count towards passing, since its missing part
     // could have held a blocking finding; what it did report still counts.
+    let declined: BTreeMap<_, _> = reports
+        .iter()
+        .filter_map(|r| Some((r.member.clone(), r.declined.clone()?)))
+        .collect();
     let incomplete_reports: BTreeSet<String> = reports
         .iter()
         .filter(|r| strict && !r.ended)
         .map(|r| r.member.clone())
         .collect();
-    let reviewers: Vec<String> = reports
-        .iter()
-        .map(|r| r.member.clone())
-        .filter(|m| !incomplete_reports.contains(m))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
     let mut scores: BTreeMap<String, Option<f64>> = BTreeMap::new();
     for r in reports
         .iter()
-        .filter(|r| !incomplete_reports.contains(&r.member))
+        .filter(|r| !declined.contains_key(&r.member) && !incomplete_reports.contains(&r.member))
     {
         let score = scores.entry(r.member.clone()).or_default();
         *score = r.score.or(*score);
     }
+    let reviewers: Vec<_> = scores.keys().cloned().collect();
     let mut all: Vec<(&str, &Finding)> = reports
         .iter()
         .flat_map(|r| r.findings.iter().map(move |f| (r.member.as_str(), f)))
@@ -617,6 +699,7 @@ pub fn merge(reports: &[Report], settings: Settings) -> Merged {
             line: f.line,
             claim: f.claim.clone(),
             scenario: f.scenario.clone(),
+            cwe: f.cwe.clone(),
         });
     }
     let mut groups: Vec<Group> = groups.into_iter().map(|(_, g)| g).collect();
@@ -656,6 +739,7 @@ pub fn merge(reports: &[Report], settings: Settings) -> Merged {
         scores,
         groups,
         strict,
+        declined,
         incomplete_reports: incomplete_reports.into_iter().collect(),
     }
 }
@@ -711,6 +795,7 @@ pub fn apply_previous(merged: &mut Merged, previous: Option<Value>) -> Result<()
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Plan {
+    pub focus: Option<crate::config::Focus>,
     #[serde(flatten)]
     pub pick: Pick,
     pub quorum: usize,
@@ -830,6 +915,7 @@ pub fn plan_members(
     }
     pick.run = Some(crate::pick::new_id().replacen("p-", "r-", 1));
     Ok(Plan {
+        focus: route.focus,
         fixes: route.fixes.unwrap_or_default(),
         advisory: route.advisory.unwrap_or_default(),
         rounds: route.rounds(),
@@ -851,6 +937,7 @@ mod tests {
             line,
             severity,
             claim: claim.into(),
+            cwe: None,
             scenario: None,
         }
     }
@@ -888,6 +975,7 @@ mod tests {
     fn report(member: &str, findings: Vec<Finding>) -> Report {
         Report {
             spare_for: None,
+            declined: None,
             member: member.into(),
             pick: None,
             score: None,
@@ -1457,6 +1545,51 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn declines_are_complete_but_add_no_reviewer_or_score() {
+        let finding = Report::from_text("Declined:1 - P1 - claim", "a").unwrap();
+        assert_eq!(finding.findings[0].file, "Declined");
+        let text = Report::from_text("> - **DECLINED:** insufficient access", "a").unwrap();
+        let json =
+            Report::from_json(json!({"member":"b","declined":"access unavailable"}), None).unwrap();
+        let reviewed = Report::from_text("No findings.\nEnd of review.", "c").unwrap();
+        let mut settings = q(2);
+        settings.strict = true;
+        let m = merge(&[text, json, reviewed], settings);
+        assert_eq!(m.gate, Gate::Incomplete);
+        assert_eq!(m.reviewers, ["c"]);
+        assert_eq!(m.declined["a"], "insufficient access");
+        assert_eq!(m.declined["b"], "access unavailable");
+        assert!(m.incomplete_reports.is_empty() && !m.scores.contains_key("a"));
+        for extra in [json!({"score":null}), json!({"findings":[]})] {
+            let mut doc = json!({"member":"a","declined":"cannot review"});
+            doc.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert!(Report::from_json(doc, None).is_err());
+        }
+        assert!(Report::from_text("Declined: reason\na.rs:1 - P1 - claim", "a").is_err());
+        assert!(Report::from_text(&format!("Declined: {}", "é".repeat(201)), "a").is_err());
+    }
+
+    #[test]
+    fn cwe_suffix_preserves_claim_and_scenario() {
+        for (tail, scenario) in [
+            ("CWE-89", None),
+            ("observed failure - CWE-89", Some("observed failure")),
+        ] {
+            let r = Report::from_text(&format!("a:1 - P1 - claim - {tail}"), "m").unwrap();
+            let f = &r.findings[0];
+            assert_eq!(
+                (&*f.claim, f.scenario.as_deref(), f.cwe.as_deref()),
+                ("claim", scenario, Some("CWE-89"))
+            );
+        }
+        for cwe in ["CWE-", "CWE-123456", "cwe-12", "CWE-１２"] {
+            assert!(Report::from_json(json!({"member":"a","findings":[{"file":"a","line":1,"severity":"P1","claim":"claim","cwe":cwe}]}),None).is_err());
+        }
     }
 
     #[test]

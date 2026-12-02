@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::config::{Candidate, Config, LimitRow, Preview, Route};
+use crate::config::{Candidate, Config, Grant, LimitRow, Preview, Route};
 use crate::error::{Error, Result};
 use crate::pool::{Pool, State, pool, pool_with, resolve, round_pct, versions};
 use crate::readings::Readings;
@@ -50,6 +50,7 @@ pub struct T3Target {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Delegate {
+    pub requires: Vec<Grant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spare_for: Option<String>,
     pub id: String,
@@ -69,6 +70,7 @@ pub struct Delegate {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Pick {
+    pub stop: bool,
     pub run: Option<String>,
     #[serde(skip)]
     pub judges: Option<String>,
@@ -129,6 +131,7 @@ pub fn new_id() -> String {
 
 /// An eligible candidate in a tier, with its resolved model and pool.
 struct Choice<'a> {
+    requires: &'a [Grant],
     harness: &'a str,
     model: String,
     /// `model` is a version the last evaluation did not list.
@@ -169,6 +172,16 @@ impl Choice<'_> {
 }
 
 impl Context<'_> {
+    /// A route's `requires` the orchestrator does not hold, which turns keeping the work into a stop.
+    fn orchestrator_lacks(&self, route: &crate::config::Route) -> bool {
+        route.requires.as_ref().is_some_and(|required| {
+            self.config
+                .orchestrator
+                .as_ref()
+                .is_none_or(|o| self.config.missing_grant(&o.harness, required).is_some())
+        })
+    }
+
     fn is_api(&self, harness: &str) -> bool {
         self.config
             .harnesses
@@ -182,7 +195,13 @@ impl Context<'_> {
         Some(pool(&o.harness, &model, self.readings, self.config, self.now).summary)
     }
 
-    fn delegate(&self, route: &str, c: &Choice, reason: &str, orch: Option<&str>) -> Delegate {
+    fn delegate(
+        &self,
+        route: &str,
+        c: &Choice,
+        reason: &str,
+        orch: Option<&str>,
+    ) -> Result<Delegate> {
         let (harness, model, p) = (c.harness, c.model.as_str(), &c.pool);
         let h = &self.config.harnesses[harness];
         // The model's own effort option, when a source lists it: an effort it does not offer
@@ -221,7 +240,14 @@ impl Context<'_> {
         if let Some(opt) = effort_option.filter(|_| !effort.is_empty()) {
             options.insert(opt.to_string(), Value::String(effort.to_string()));
         }
-        Delegate {
+        // A granted pick runs under the vendor's access program, as the harness names it (docs/route.md, Grants).
+        for g in c.requires {
+            for (k, v) in h.grant_options.get(g).into_iter().flatten() {
+                options.insert(k.clone(), Value::String(v.clone()));
+            }
+        }
+        Ok(Delegate {
+            requires: c.requires.to_vec(),
             spare_for: None,
             tag: format!(
                 "[route {route} -> {target}{effort_part} | {reason} | {}{orch_part} | rules {} | pick {id}]",
@@ -242,7 +268,7 @@ impl Context<'_> {
                 model: model.to_string(),
                 options,
             },
-        }
+        })
     }
 
     /// The model a route target resolves to for a pick of `size`, and whether it is a preview
@@ -283,6 +309,7 @@ impl Context<'_> {
         })?;
         let orch = self.orchestrator();
         let mut result = Pick {
+            stop: false,
             route: route_id.to_string(),
             work: route.work.clone(),
             role: route.role.clone(),
@@ -302,7 +329,14 @@ impl Context<'_> {
             council: route.council,
         };
         if !route.enabled {
-            result.reason = Some("disabled".into());
+            // Switching a route off must not let an orchestrator without its grants keep the work.
+            result.stop = self.orchestrator_lacks(route);
+            result.reason = Some(if result.stop {
+                "disabled; the orchestrator lacks the grants this work needs".into()
+            } else {
+                "disabled".into()
+            });
+            result.run = None;
             return Ok(result);
         }
         if route.council {
@@ -322,6 +356,11 @@ impl Context<'_> {
                     result.skipped.push(format!("{harness}=avoided"));
                     continue;
                 }
+                let required = c.requires.as_deref().unwrap_or_default();
+                if let Some(g) = self.config.missing_grant(harness, required) {
+                    result.skipped.push(format!("{harness}=ungranted:{g}"));
+                    continue;
+                }
                 let Some((model, preview)) = self.resolve_for(harness, name, size) else {
                     result.skipped.push(format!("{harness}=unresolved"));
                     continue;
@@ -337,6 +376,7 @@ impl Context<'_> {
                 );
                 if limits.takes(p.state, size) {
                     options.push(Choice {
+                        requires: required,
                         harness,
                         model,
                         preview,
@@ -374,15 +414,21 @@ impl Context<'_> {
             } else {
                 "primary".to_string()
             };
-            result
-                .delegates
-                .push(self.delegate(route_id, &options[0], &reason, orch.as_deref()));
+            result.delegates.push(self.delegate(
+                route_id,
+                &options[0],
+                &reason,
+                orch.as_deref(),
+            )?);
             break;
         }
         if result.delegates.is_empty() {
             // Kept work records no pick, so a run would name nothing.
             result.run = None;
-            result.reason = Some(if !result.skipped.is_empty() {
+            result.stop = self.orchestrator_lacks(route);
+            result.reason = Some(if result.stop {
+                format!("no granted delegate: {}", result.skipped.join(", "))
+            } else if !result.skipped.is_empty() {
                 format!("no eligible delegate: {}", result.skipped.join(", "))
             } else if size_limited {
                 format!("no candidate for {} work", size.as_str())
@@ -426,14 +472,16 @@ impl Context<'_> {
         let orch = self.orchestrator();
         let choice = Choice {
             harness,
+            requires: &[],
             pool: pool(harness, &model, self.readings, self.config, self.now),
             model,
             preview: false,
             effort,
             api: self.is_api(harness),
         };
-        let delegate = self.delegate("manual", &choice, "user-named", orch.as_deref());
+        let delegate = self.delegate("manual", &choice, "user-named", orch.as_deref())?;
         Ok(Pick {
+            stop: false,
             route: "manual".into(),
             work: String::new(),
             role: "general".into(),
@@ -529,6 +577,10 @@ impl Context<'_> {
         if avoid.iter().any(|a| a == harness) {
             return Err(format!("{harness}=avoided"));
         }
+        let required = c.requires.as_deref().unwrap_or_default();
+        if let Some(g) = self.config.missing_grant(harness, required) {
+            return Err(format!("{harness}=ungranted:{g}"));
+        }
         let (model, preview) = self
             .resolve_for(harness, name, size)
             .ok_or_else(|| format!("{harness}=unresolved"))?;
@@ -549,15 +601,17 @@ impl Context<'_> {
             model,
             preview,
             effort: &c.effort,
+            requires: required,
             pool: p,
             api: self.is_api(harness),
         };
-        Ok(self.delegate(
+        self.delegate(
             &result.route,
             &choice,
             "council",
             result.orchestrator.as_deref(),
-        ))
+        )
+        .map_err(|e| e.to_string())
     }
 
     /// Named members retain configured effort but have no spare replacements.
@@ -581,7 +635,7 @@ impl Context<'_> {
                 .ok_or_else(|| {
                     Error::Usage(format!("{target:?} is not <defined harness>/<model>"))
                 })?;
-            let effort = route
+            let (effort, requires) = route
                 .candidates
                 .iter()
                 .find(|c| {
@@ -596,12 +650,13 @@ impl Context<'_> {
                                 .zip(self.resolve_for(h, m, size))
                                 .is_some_and(|(a, b)| a.0 == b.0))
                 })
-                .map(|c| c.effort.clone())
+                .map(|c| (c.effort.clone(), c.requires.clone()))
                 .unwrap_or_default();
             if !candidates.iter().any(|c: &Candidate| c.target == *target) {
                 candidates.push(Candidate {
                     target: target.clone(),
                     effort,
+                    requires,
                     tier: None,
                     sizes: None,
                     spare: false,
@@ -644,6 +699,7 @@ impl Context<'_> {
             .map(|c| self.candidate_view(route, c))
             .collect();
         Ok(RouteView {
+            requires: route.requires.clone().unwrap_or_default(),
             id: route_id.to_string(),
             work: route.work.clone(),
             enabled: route.enabled,
@@ -657,6 +713,8 @@ impl Context<'_> {
 
     fn candidate_view(&self, route: &Route, c: &Candidate) -> CandidateView {
         let mut view = CandidateView {
+            requires: c.requires.clone().unwrap_or_default(),
+            granted: true,
             target: c.target.clone(),
             effort: c.effort.clone(),
             tier: c.tier,
@@ -672,6 +730,7 @@ impl Context<'_> {
         };
         let limits = self.config.limits(Some(harness), Some(route));
         view.thresholds = limits.rows();
+        view.granted = self.config.missing_grant(harness, &view.requires).is_none();
         let Some((model, _)) = self.resolve_for(harness, name, Size::Medium) else {
             return view;
         };
@@ -687,7 +746,8 @@ impl Context<'_> {
         view.takes = Size::ALL
             .into_iter()
             .filter(|&s| {
-                c.takes_size(s)
+                view.granted
+                    && c.takes_size(s)
                     && self.resolve_for(harness, name, s).is_some_and(|(m, _)| {
                         let here =
                             pool_with(harness, &m, self.readings, self.config, self.now, &limits);
@@ -784,6 +844,7 @@ pub struct ModelRow {
 /// `cedr route show`: docs/route.md, Commands.
 #[derive(Debug, Clone, Serialize)]
 pub struct RouteView {
+    pub requires: Vec<Grant>,
     pub id: String,
     pub work: String,
     pub enabled: bool,
@@ -804,6 +865,8 @@ pub struct SizePick {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CandidateView {
+    pub requires: Vec<Grant>,
+    pub granted: bool,
     pub target: String,
     pub effort: String,
     pub tier: Option<i64>,
@@ -818,6 +881,7 @@ pub struct CandidateView {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RouteRow {
+    pub requires: Vec<Grant>,
     pub id: String,
     pub work: String,
     pub enabled: bool,
@@ -844,12 +908,21 @@ pub fn tiers(candidates: &[Candidate]) -> Vec<&[Candidate]> {
     groups
 }
 
+pub fn grant_names(grants: &[Grant]) -> String {
+    grants
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Routes with their tier chains, sorted by id.
 pub fn list(config: &Config) -> Vec<RouteRow> {
     config
         .routes
         .iter()
         .map(|(id, r): (&String, &Route)| RouteRow {
+            requires: r.requires.clone().unwrap_or_default(),
             id: id.clone(),
             work: r.work.clone(),
             enabled: r.enabled,
@@ -857,7 +930,14 @@ pub fn list(config: &Config) -> Vec<RouteRow> {
             role: r.role.clone(),
             tiers: tiers(&r.candidates)
                 .into_iter()
-                .map(|g| g.iter().map(|c| c.target.clone()).collect())
+                .map(|g| {
+                    g.iter()
+                        .map(|c| match &c.requires {
+                            Some(req) => format!("{} [requires {}]", c.target, grant_names(req)),
+                            None => c.target.clone(),
+                        })
+                        .collect()
+                })
                 .collect(),
             judge: r.judge.clone(),
             escalate: r.escalate.clone(),
@@ -1486,6 +1566,7 @@ candidates = [{ target = "a/sol" }]
     fn spares_fill_each_vacancy_reason_but_not_size_opt_outs() {
         for reason in [
             "avoided",
+            "ungranted",
             "unresolved",
             "absent",
             "not installed",
@@ -1501,6 +1582,7 @@ candidates = [{ target = "a/sol" }]
             let mut avoid = vec![];
             match reason {
                 "avoided" => avoid.push("claude"),
+                "ungranted" => route.candidates[1].requires = Some(vec![Grant::Defense]),
                 "unresolved" => route.candidates[1].target = "claude/missing".into(),
                 "absent" | "not installed" => {
                     r.absent.insert("claude".into(), reason.into());

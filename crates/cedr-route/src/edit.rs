@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value, value};
 
-use crate::config::{Config, Limits, RoutesFrom, load_local, rules_hash};
+use crate::config::{Config, Limits, RoutesFrom, rules_hash};
 use crate::error::{Error, Result, io_err, parse_err};
 use crate::pick::Size;
 
@@ -38,18 +38,85 @@ pub struct Applied {
 /// Replaces the file at `path` with what `edit` makes of its text, when that validates. The file
 /// keeps its mode, since it may hold a readings URL with a token; a symlink stays a symlink.
 pub fn apply(path: &Path, edit: impl FnOnce(&str) -> Result<String>) -> Result<Applied> {
-    let given = path;
+    apply_validated(path, |text| {
+        if let Some(sync) = Config::parse(text, path)?
+            .sync
+            .filter(|s| s.routes == RoutesFrom::Org)
+        {
+            return Err(Error::Usage(format!(
+                "{} uses the shared routes of {}: change them where the org keeps them",
+                path.display(),
+                sync.org
+            )));
+        }
+        edit(text)
+    })
+}
+
+/// Grants belong to the trusted file even when routing rules come from the organization.
+pub fn change_grant(
+    path: &Path,
+    harness: &str,
+    grant: crate::config::Grant,
+    add: bool,
+) -> Result<Applied> {
+    apply_validated(path, |text| {
+        let config = crate::config::load(path)?.config;
+        if !config.harnesses.contains_key(harness) {
+            return Err(unknown("harness", harness));
+        }
+        let grant = grant.to_string();
+        let mut doc = document(text)?;
+        let held = doc
+            .get("machine")
+            .and_then(|m| m.get("grants"))
+            .and_then(|g| g.get(harness))
+            .and_then(Item::as_array)
+            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(&grant)));
+        if held == add {
+            return Ok(text.to_owned());
+        }
+        if !doc.contains_key("machine") {
+            doc["machine"] = Item::Table(Table::new());
+        }
+        let machine = doc["machine"]
+            .as_table_like_mut()
+            .expect("validated machine");
+        if !machine.contains_key("grants") {
+            machine.insert("grants", value(InlineTable::new()));
+        }
+        let grants = machine
+            .get_mut("grants")
+            .and_then(Item::as_table_like_mut)
+            .expect("validated grants");
+        if !grants.contains_key(harness) {
+            grants.insert(harness, value(Array::new()));
+        }
+        let list = grants
+            .get_mut(harness)
+            .and_then(Item::as_array_mut)
+            .expect("validated grant list");
+        if add {
+            list.push(grant);
+        } else {
+            list.retain(|v| v.as_str() != Some(&grant));
+        }
+        Ok(doc.to_string())
+    })
+}
+
+fn apply_validated(given: &Path, edit: impl FnOnce(&str) -> Result<String>) -> Result<Applied> {
     let path = std::fs::canonicalize(given).map_err(io_err(given))?;
-    if let Some(sync) = load_local(&path)?
-        .sync
-        .filter(|s| s.routes == RoutesFrom::Org)
-    {
-        return Err(Error::Usage(format!(
-            "{} uses the shared routes of {}: change them where the org keeps them",
-            path.display(),
-            sync.org
-        )));
-    }
+    // Keep concurrent edits on the same canonical file from overwriting a revocation.
+    let mut lock_name = path.as_os_str().to_owned();
+    lock_name.push(".edit.lock");
+    let _lock = crate::sync::lock_at(Path::new(&lock_name), std::time::SystemTime::now())?
+        .ok_or_else(|| {
+            Error::Usage(format!(
+                "another edit is in progress for {}; retry the command",
+                path.display()
+            ))
+        })?;
     let old = std::fs::read_to_string(&path).map_err(io_err(&path))?;
     let new = edit(&old)?;
     // The TOML editor writes every line ending as LF, and a file from Windows should stay as it was.
@@ -59,7 +126,9 @@ pub fn apply(path: &Path, edit: impl FnOnce(&str) -> Result<String>) -> Result<A
         new
     };
     Config::parse(&new, &path)?;
-    write_keeping_mode(&path, new.as_bytes())?;
+    if old != new {
+        write_keeping_mode(&path, new.as_bytes())?;
+    }
     Ok(Applied {
         old_rules: rules_hash(old.as_bytes()),
         new_rules: rules_hash(new.as_bytes()),

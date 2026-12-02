@@ -75,6 +75,23 @@ pub struct SourceArgs {
 
 #[derive(Subcommand)]
 pub enum RouteCommand {
+    /// Show the grants declared for each harness on this machine
+    Grants {
+        #[arg(long, value_enum, default_value_t = ListFormat::Text)]
+        format: ListFormat,
+    },
+    /// Declare a grant in the trusted machine file
+    Grant {
+        harness: String,
+        /// Account capability (cyber.defense or cyber.offense)
+        grant: cedr_route::config::Grant,
+    },
+    /// Remove a grant from the trusted machine file
+    Revoke {
+        harness: String,
+        /// Account capability (cyber.defense or cyber.offense)
+        grant: cedr_route::config::Grant,
+    },
     /// Generate starter routes for the agents on this machine
     Init(crate::route_init::Args),
     /// Choose the harness and model for a route
@@ -185,7 +202,7 @@ pub enum RouteCommand {
     /// Record a verdict on a pick
     Verdict {
         id: String,
-        #[arg(value_parser = ["accepted", "reworked", "redone", "rejected"])]
+        #[arg(value_parser = ["accepted", "reworked", "redone", "rejected", "refused"])]
         verdict: String,
         /// The orchestrator's task id for the delegated work
         #[arg(long)]
@@ -276,8 +293,13 @@ fn print_view(v: &pick::RouteView) {
             format!(" | {}", v.work)
         }
     );
+    if !v.requires.is_empty() {
+        println!("  requires {}", pick::grant_names(&v.requires));
+    }
     for p in &v.picks {
-        let to = if p.targets.is_empty() {
+        let to = if p.reason.starts_with("no granted delegate:") {
+            "stop".to_string()
+        } else if p.targets.is_empty() {
             "keep".to_string()
         } else {
             p.targets.join(", ")
@@ -298,6 +320,13 @@ fn print_view(v: &pick::RouteView) {
         if let Some(sizes) = &c.sizes {
             let names: Vec<&str> = sizes.iter().map(|s| s.as_str()).collect();
             line.push_str(&format!(" only {}", names.join(",")));
+        }
+        if !c.requires.is_empty() {
+            line.push_str(&format!(
+                " [requires {}; granted {}]",
+                pick::grant_names(&c.requires),
+                c.granted
+            ));
         }
         println!("{line}");
         if let (Some(state), Some(summary)) = (c.state, &c.summary) {
@@ -386,6 +415,12 @@ pub(crate) fn print_pick(p: &Pick, format: PickFormat) -> ExitCode {
             "{}",
             serde_json::to_string_pretty(p).expect("pick serializes")
         );
+    } else if p.stop {
+        println!(
+            "stop: {} ({}); ask the user before doing this work",
+            p.route,
+            p.reason.as_deref().unwrap_or_default()
+        );
     } else if p.delegates.is_empty() {
         let orch = p
             .orchestrator
@@ -425,7 +460,9 @@ pub(crate) fn print_pick(p: &Pick, format: PickFormat) -> ExitCode {
             );
         }
     }
-    if p.delegates.is_empty() {
+    if p.stop {
+        ExitCode::from(4)
+    } else if p.delegates.is_empty() {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
@@ -586,6 +623,45 @@ fn write_sync_log(message: &str) {
 pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
     let config = config.config.as_deref();
     match command {
+        RouteCommand::Grants { format } => {
+            let loaded = Session::config_only(config, &cwd()?)?;
+            for warning in loaded.warnings {
+                eprintln!("cedr: {warning}");
+            }
+            let rows = loaded.config.grant_rows();
+            match format {
+                ListFormat::Json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rows).expect("grants serialize")
+                ),
+                ListFormat::Text => {
+                    for row in rows {
+                        println!(
+                            "{} {}",
+                            row.harness,
+                            if row.grants.is_empty() {
+                                "none".into()
+                            } else {
+                                pick::grant_names(&row.grants)
+                            }
+                        );
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        RouteCommand::Grant { ref harness, grant }
+        | RouteCommand::Revoke { ref harness, grant } => {
+            let add = matches!(command, RouteCommand::Grant { .. });
+            let path = cedr_route::config::machine_path(config)?;
+            edit::change_grant(&path, harness, grant, add)?;
+            println!(
+                "{}: {harness} {} {grant}",
+                path.display(),
+                if add { "granted" } else { "revoked" }
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         RouteCommand::Init(args) => crate::route_init::run(args, config),
         RouteCommand::Pick {
             route,
@@ -653,6 +729,11 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
             let loaded = Session::config_only(config, &cwd()?)?;
             for r in pick::list(&loaded.config) {
                 let chain: Vec<String> = r.tiers.iter().map(|t| t.join(" = ")).collect();
+                let requires = if r.requires.is_empty() {
+                    String::new()
+                } else {
+                    format!(" requires {}", pick::grant_names(&r.requires))
+                };
                 let cascade = r
                     .judge
                     .as_ref()
@@ -664,7 +745,7 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
                     })
                     .unwrap_or_default();
                 println!(
-                    "{:16} {} {}{cascade}",
+                    "{:16} {} {}{requires}{cascade}",
                     r.id,
                     if r.enabled { "on " } else { "off" },
                     chain.join(" > ")
@@ -807,9 +888,9 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
                 ),
                 ListFormat::Text => {
                     // Every column has a fixed width, so the header sits over its values.
-                    let row = |cells: [&str; 11], mark: &str| {
+                    let row = |cells: [&str; 12], mark: &str| {
                         println!(
-                            "{:16} {:32} {:>5} {:>8} {:>8} {:>6} {:>8} {:>9} {:>14} {:>6} {:>9}{mark}",
+                            "{:16} {:32} {:>5} {:>8} {:>8} {:>6} {:>8} {:>7} {:>9} {:>14} {:>6} {:>9}{mark}",
                             cells[0],
                             cells[1],
                             cells[2],
@@ -821,6 +902,7 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
                             cells[8],
                             cells[9],
                             cells[10],
+                            cells[11],
                         )
                     };
                     row(
@@ -832,6 +914,7 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
                             "reworked",
                             "redone",
                             "rejected",
+                            "refused",
                             "accepted%",
                             "median_minutes",
                             "judged",
@@ -843,8 +926,10 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
                     for r in &rows {
                         let target =
                             format!("{}{}", r.target, if r.preview { " (preview)" } else { "" });
-                        let counts = [r.picks, r.accepted, r.reworked, r.redone, r.rejected]
-                            .map(|n| n.to_string());
+                        let counts = [
+                            r.picks, r.accepted, r.reworked, r.redone, r.rejected, r.refused,
+                        ]
+                        .map(|n| n.to_string());
                         let pct = dash(r.accepted_pct.map(|p| format!("{p:.1}")));
                         let median = dash(r.median_minutes.map(|n| format!("{n:.1}")));
                         let judged = dash(r.judged.map(|n| n.to_string()));
@@ -852,7 +937,7 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
                         row(
                             [
                                 &r.route, &target, &counts[0], &counts[1], &counts[2], &counts[3],
-                                &counts[4], &pct, &median, &judged, &escalated,
+                                &counts[4], &counts[5], &pct, &median, &judged, &escalated,
                             ],
                             if r.provisional { " (provisional)" } else { "" },
                         );

@@ -210,7 +210,7 @@ An org's shared routes assume every member has the same plans; each machine chec
 
 ## Grants
 
-Vendors gate cyber capability by account: the same model may take security work on one account and refuse it, or answer through a weaker model, on another. A grant is this machine's statement that a harness's account holds such access. Like `skip`, it is a fact of the machine, so `[machine] grants` is read only from the trusted user file (or `--config` and `$CEDR_ROUTES`); a repository file's or the org's shared routes' `[machine]` is ignored with a warning, as for `skip`.
+Vendors gate cyber capability by account: the same model may take security work on one account and refuse it, or answer through a weaker model, on another. A grant is this machine's statement that a harness's account holds such access. Like `skip`, it is a fact of the machine, so `[machine] grants` is read only from the trusted user file (or `--config` and `$CEDR_ROUTES`); a repository file's `[machine]` is ignored with a warning, as for `skip`, and a pulled shared file with `[machine]` is refused (see Sync, Pull).
 
 | Grant | Covers |
 |---|---|
@@ -274,7 +274,7 @@ A family's newest offered version is in preview when `[evaluation] models` is no
 
 `pick(route, size, avoid)` walks the tiers in order:
 
-1. A disabled route keeps the work (`disabled`). A `self` tier ends the walk, unless the route's `requires` stops it (see Grants).
+1. A disabled route keeps the work (`disabled`), unless the route's `requires` names a grant the orchestrator lacks: then the pick stops (see Grants) with reason `disabled; the orchestrator lacks the grants this work needs`. A `self` tier ends the walk, unless the route's `requires` stops it.
 2. A candidate whose `sizes` leaves out this size is not part of this pick, and counts for nothing below. Each other candidate: skipped as `<harness>=avoided` when avoided, `=ungranted:<grant>` when its harness lacks a grant it requires, `=unresolved` when its model does not resolve, `=<state>` when not eligible. Eligible: ready always; conserve for `conserve_sizes`; unknown for `unknown_sizes`; out and absent never.
 3. Council routes take eligible regular members, then fill vacancies with configured spares, with reason `council` (see [council.md](council.md)).
 4. Otherwise the tier's candidates are ranked: ready plans, then API keys (so plan headroom is used before per-token spend), then plans whose state is unknown, then conserving ones; within each, the lowest use wins (unknown use last). Reason: `fallback:<skipped,...>` when anything was skipped so far; `balanced:<winner use>` plus `<<other>=<use>,...` when the tier has more than one candidate; else `primary`. Use shows as `N%`, `?` when unknown, or `key` for an API key.

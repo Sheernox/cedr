@@ -55,6 +55,9 @@ inputs:
   council:
     description: Council route to run on same-repository pull requests, pushes and manual dispatches. Empty skips Council
     default: ""
+  council-grants:
+    description: Space-separated harness=grant pairs for this Council run
+    default: ""
   council-base:
     description: Base ref for the Council diff. Defaults to the pull request base branch, otherwise the CLI default
     default: ""
@@ -311,6 +314,7 @@ runs:
       env:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_COUNCIL: ${{ inputs.council }}
+        INPUT_COUNCIL_GRANTS: ${{ inputs.council-grants }}
         INPUT_COUNCIL_BASE: ${{ inputs.council-base }}
         INPUT_COUNCIL_TIMEOUT: ${{ inputs.council-timeout }}
         INPUT_COUNCIL_COMMENT: ${{ inputs.council-comment }}

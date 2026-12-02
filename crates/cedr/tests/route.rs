@@ -43,6 +43,142 @@ fn kept_work_exits_1_and_errors_exit_2() {
 }
 
 #[test]
+fn machine_grants_gate_picks_and_edits_preserve_the_file() {
+    let s = Scratch::new(10.0, 20.0);
+    let path = s.dir.path().join("routes.toml");
+    let text = r#"version = 1
+[harnesses.codex]
+models = ["model"]
+[routes.check]
+requires = ["cyber.defense"]
+candidates = [{ target = "codex/model", requires = ["cyber.defense"] }, { target = "self" }]
+[machine]
+grants = { codex = [] } # local declaration
+"#;
+    std::fs::write(&path, text).unwrap();
+    let run = |args: &[&str]| s.command(args).env("CEDR_ROUTES", &path).output().unwrap();
+    let pick = || run(&["route", "pick", "check", "--format", "json", "--no-record"]);
+    let stopped = pick();
+    assert_eq!(stopped.status.code(), Some(4));
+    let result: Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    assert_eq!(result["stop"], true);
+    assert_eq!(result["skipped"], json!(["codex=ungranted:cyber.defense"]));
+    assert!(stdout(&run(&["route", "pick", "check"])).starts_with(
+        "stop: check (no granted delegate: codex=ungranted:cyber.defense); ask the user"
+    ));
+    let grant = || run(&["route", "grant", "codex", "cyber.defense"]);
+    assert!(grant().status.success());
+    let granted = std::fs::read_to_string(&path).unwrap();
+    assert!(granted.contains("# local declaration"));
+    assert!(grant().status.success());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), granted);
+    let result: Value = serde_json::from_slice(&pick().stdout).unwrap();
+    assert_eq!(result["delegates"][0]["requires"], json!(["cyber.defense"]));
+    assert!(
+        run(&["route", "revoke", "codex", "cyber.defense"])
+            .status
+            .success()
+    );
+    assert_eq!(pick().status.code(), Some(4));
+    assert_eq!(
+        run(&["council", "run", "check", "--grant", "codex=unknown"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn offensive_work_runs_only_under_the_access_program_and_a_disabled_route_still_stops() {
+    let s = Scratch::new(10.0, 20.0);
+    let path = s.dir.path().join("routes.toml");
+    let write = |enabled: bool, grants: &str| {
+        std::fs::write(
+            &path,
+            format!(
+                r#"version = 1
+[orchestrator]
+harness = "codex"
+model = "model"
+[harnesses.codex]
+models = ["model"]
+effort_option = "reasoningEffort"
+grant_options = {{ "cyber.offense" = {{ cyberAccessProgram = "daybreak_red" }} }}
+[routes.test]
+enabled = {enabled}
+requires = ["cyber.offense"]
+candidates = [{{ target = "codex/model", effort = "high", requires = ["cyber.offense"] }}, {{ target = "self" }}]
+[machine]
+grants = {{ codex = [{grants}] }}
+"#
+            ),
+        )
+        .unwrap();
+    };
+    let pick = || {
+        s.command(&["route", "pick", "test", "--format", "json", "--no-record"])
+            .env("CEDR_ROUTES", &path)
+            .output()
+            .unwrap()
+    };
+    write(true, "\"cyber.offense\"");
+    let granted = pick();
+    assert!(granted.status.success());
+    let result: Value = serde_json::from_slice(&granted.stdout).unwrap();
+    assert_eq!(
+        result["delegates"][0]["t3"]["options"],
+        json!({"reasoningEffort": "high", "cyberAccessProgram": "daybreak_red"})
+    );
+    write(false, "\"cyber.defense\"");
+    let disabled = pick();
+    assert_eq!(
+        disabled.status.code(),
+        Some(4),
+        "switching the route off never lets an ungranted agent keep it"
+    );
+    write(false, "\"cyber.offense\"");
+    assert_eq!(
+        pick().status.code(),
+        Some(1),
+        "a granted orchestrator keeps disabled work"
+    );
+}
+
+#[test]
+fn org_mode_grants_edit_only_the_machine_file() {
+    let s = Scratch::new(0.0, 0.0);
+    let cfg = s.dir.path().join("config/cedr");
+    std::fs::create_dir_all(cfg.join("org-routes")).unwrap();
+    let shared = "version=1\n[harnesses.demo]\n[machine.grants]\ndemo=['cyber.offense']\n";
+    std::fs::write(cfg.join("org-routes/example.toml"), shared).unwrap();
+    let local = cfg.join("routes.toml");
+    std::fs::write(
+        &local,
+        "version=1\n[sync]\norg='example'\nroutes='org' # shared routing\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| s.command(args).current_dir(s.dir.path()).output().unwrap();
+    let grant = run(&["route", "grant", "demo", "cyber.defense"]);
+    assert!(
+        grant.status.success(),
+        "{}",
+        String::from_utf8_lossy(&grant.stderr)
+    );
+    let rows: Value =
+        serde_json::from_slice(&run(&["route", "grants", "--format", "json"]).stdout).unwrap();
+    assert_eq!(rows, json!([{"harness":"demo","grants":["cyber.defense"]}]));
+    assert_eq!(
+        std::fs::read_to_string(cfg.join("org-routes/example.toml")).unwrap(),
+        shared
+    );
+    assert!(
+        std::fs::read_to_string(local)
+            .unwrap()
+            .contains("# shared routing")
+    );
+}
+
+#[test]
 fn a_council_lists_absent_members() {
     let s = Scratch::new(10.0, 95.0);
     let out = stdout(&s.pick("council", &[]));
@@ -112,7 +248,7 @@ fn verdicts_on_recorded_picks_show_in_stats() {
     assert_eq!(
         stats,
         json!([{"route": "review.code", "target": "codex/gpt-6.1-sol", "picks": 1, "accepted": 1, "reworked": 0,
-                "redone": 0, "rejected": 0, "verdicts": 1, "accepted_pct": 100.0, "provisional": true, "preview": false, "median_minutes": 0.0, "judged": null, "escalated": null, "matched_picks": 0,
+                "redone": 0, "rejected": 0, "refused": 0, "verdicts": 1, "accepted_pct": 100.0, "provisional": true, "preview": false, "median_minutes": 0.0, "judged": null, "escalated": null, "matched_picks": 0,
                 "tokens": null, "cost_usd": null, "cost_per_accepted_usd": null}])
     );
     let text = stdout(&s.cedr(&[
@@ -133,12 +269,34 @@ fn verdicts_on_recorded_picks_show_in_stats() {
             .collect()
     };
     let (header, row) = (ends(header), ends(row));
-    assert_eq!(header.len(), 11, "{text}");
-    assert_eq!(header[2..], row[2..11], "{text}");
+    assert_eq!(header.len(), 12, "{text}");
+    assert_eq!(header[2..], row[2..12], "{text}");
     assert!(
-        row.len() == 12 && text.ends_with(" (provisional)\n"),
+        row.len() == 13 && text.ends_with(" (provisional)\n"),
         "{text}"
     );
+    assert!(
+        s.cedr(&["route", "verdict", &id, "refused"])
+            .status
+            .success()
+    );
+    let history: Value =
+        serde_json::from_slice(&s.cedr(&["route", "history", "--format", "json"]).stdout).unwrap();
+    assert_eq!(history[0]["verdict"]["verdict"], "refused");
+    let stats: Value = serde_json::from_slice(
+        &s.cedr(&[
+            "route",
+            "stats",
+            "--config",
+            config().to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(stats[0]["refused"], 1);
+    assert_eq!(stats[0]["accepted_pct"], 0.0);
 }
 
 #[test]
@@ -326,6 +484,8 @@ fn mcp_serves_picks_and_returns_errors_as_tool_errors() {
         "route_verdict",
         "route_pools",
         "route_list",
+        "route_grants",
+        "council_skill",
         "route_show",
         "route_models",
         "status",

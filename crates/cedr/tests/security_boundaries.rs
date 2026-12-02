@@ -165,6 +165,8 @@ fn discovered_repo_routes_cannot_run_readings_or_supply_credential_destinations(
         json!(["sh", "-c", command]),
         listener.local_addr().unwrap()
     );
+    let config =
+        format!("{config}\n[machine.grants]\nlocal=['cyber.defense']\n[harnesses.local]\n");
     write(&root, ".cedr/routes.toml", &config);
     for args in [
         vec!["route", "models"],
@@ -196,12 +198,21 @@ fn discovered_repo_routes_cannot_run_readings_or_supply_credential_destinations(
         }
         if args[0] == "doctor" {
             let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert!(doc.to_string().contains("ignored repository"));
+            assert!(doc.to_string().contains("ignored repository grant"));
         }
         if args[0] == "route" && args[1] == "pick" {
             assert!(String::from_utf8_lossy(&output.stdout).contains("ignored repository"));
         }
     }
+    let grants = s
+        .command(&["route", "grants", "--format", "json"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&grants.stdout).unwrap(),
+        json!([{"harness":"local","grants":[]}])
+    );
     // Explicit choices retain executable configuration without needing a persistent trust store.
     let file = root.join(".cedr/routes.toml");
     for by_env in [false, true] {

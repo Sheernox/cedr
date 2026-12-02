@@ -534,6 +534,7 @@ fn a_pick_starts_a_background_sync_that_sends_the_machine_snapshot() {
         ),
         (Some("acme"), Some("laptop"), Some("local"))
     );
+    assert!(snap.get("grants").is_none());
     let id = snap["machine"].as_str().unwrap();
     assert!(id.len() == 14 && id.starts_with("m-"), "{id}");
     assert_eq!(

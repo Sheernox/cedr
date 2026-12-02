@@ -34,6 +34,7 @@ fn doctor_json_is_read_only_and_has_stable_checks() {
             "route.readers",
             "route.orchestrator",
             "route.targets",
+            "route.grants",
             "route.statusline",
             "route.sync",
             "mcp.claude",
@@ -437,6 +438,23 @@ fn doctor_check(home: &std::path::Path, id: &str) -> (String, String) {
         c["state"].as_str().unwrap().to_string(),
         c["message"].as_str().unwrap().to_string(),
     )
+}
+
+#[test]
+fn doctor_compares_declared_grants_with_cached_capabilities() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".config/cedr");
+    let caches = home.path().join(".t3/caches");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&caches).unwrap();
+    fs::write(config.join("routes.toml"), "version=1\n[harnesses.codex]\ngrant_options={'cyber.defense'={cyberAccessProgram='requested'}}\n[machine.grants]\ncodex=['cyber.defense']").unwrap();
+    for (offers, state) in [("standard", "warn"), ("requested", "ok")] {
+        let doc = serde_json::json!({"driver":"codex","models":[{"slug":"sample","capabilities":{"optionDescriptors":[{"id":"cyberAccessProgram","type":"select","options":[{"id":offers}]}]}}]});
+        fs::write(caches.join("codex.json"), doc.to_string()).unwrap();
+        let (actual, message) = doctor_check(home.path(), "route.grants");
+        assert_eq!(actual, state, "{message}");
+        assert!(message.contains("codex cyber.defense"));
+    }
 }
 
 #[test]

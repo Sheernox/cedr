@@ -1302,7 +1302,7 @@ mod tests {
         // Exercise the boundary independently of the config parser's one-line restriction.
         config.machine = Some(config::Machine {
             name: Some(format!("host\n\t{}", "é".repeat(70))),
-            skip: Vec::new(),
+            ..Default::default()
         });
         assert_eq!(
             push_machine_name(&config),

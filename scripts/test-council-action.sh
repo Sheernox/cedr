@@ -67,6 +67,7 @@ esac
 STUB
 chmod +x "$tmp/bin/cedr" "$tmp/bin/gh"
 
+export INPUT_COUNCIL_GRANTS='claude=cyber.defense codex=cyber.defense'
 export INPUT_COUNCIL=review.release COUNCIL_EVENT=pull_request COUNCIL_PR=7
 export COUNCIL_BASE_REPO=example/repo COUNCIL_BASE_REF=main
 export COUNCIL_HEAD=0123456789abcdef0123456789abcdef01234567
@@ -83,6 +84,8 @@ test "$status" -eq 1
 test "$(grep -cx run "$tmp/calls")" -eq 1
 grep -qx -- "--head=$COUNCIL_HEAD" "$tmp/args"
 grep -qx -- '--base=refs/remotes/origin/main' "$tmp/args"
+grep -qx -- '--grant=claude=cyber.defense' "$tmp/args"
+grep -qx -- '--grant=codex=cyber.defense' "$tmp/args"
 grep -qx -- '--require-api-keys' "$tmp/args"
 grep -qx -- '900' "$tmp/args"
 grep -qx -- 'github' "$tmp/args"

@@ -45,6 +45,96 @@ fn add(out: &mut Vec<Check>, id: &str, state: &str, message: impl Into<String>, 
         },
     });
 }
+fn grant_check(out: &mut Vec<Check>, loaded: &config::Loaded) {
+    let cfg = &loaded.config;
+    let mut facts = Vec::new();
+    let mut warnings: Vec<_> = loaded
+        .warnings
+        .iter()
+        .filter(|w| w.starts_with("ignored repository grant "))
+        .cloned()
+        .collect();
+    for row in cfg
+        .grant_rows()
+        .into_iter()
+        .filter(|r| !r.grants.is_empty())
+    {
+        let names = cedr_route::pick::grant_names(&row.grants);
+        facts.push(format!("{} {names}", row.harness));
+        let instance = cfg.harnesses[row.harness]
+            .t3
+            .as_deref()
+            .unwrap_or(row.harness);
+        match cedr_route::t3::read(&cedr_route::t3::caches(), instance) {
+            Ok(Some(provider)) if instance == "claudeAgent" || provider.driver == "claudeAgent" => {
+                let models = provider.offered();
+                if !models.is_empty()
+                    && !models
+                        .iter()
+                        .any(|m| cedr_route::pool::in_family(m, "mythos"))
+                {
+                    warnings.push(format!(
+                        "{} declares {names}; cached models list no mythos family",
+                        row.harness
+                    ));
+                }
+            }
+            Ok(Some(provider)) if instance == "codex" || provider.driver == "codex" => {
+                let offered = provider.efforts(Some("cyberAccessProgram"));
+                if !offered.is_empty() {
+                    for grant in row.grants {
+                        if let Some(program) = cfg.harnesses[row.harness]
+                            .grant_options
+                            .get(&grant)
+                            .and_then(|opts| opts.get("cyberAccessProgram"))
+                            && !offered
+                                .iter()
+                                .any(|(_, option)| option.values.contains(program))
+                        {
+                            warnings.push(format!("{} declares {grant}; no cached model offers its configured cyberAccessProgram", row.harness));
+                        }
+                    }
+                }
+            }
+            Err(e) => warnings.push(e),
+            _ => {}
+        }
+    }
+    for (id, route) in cfg.routes.iter().filter(|(_, r)| r.enabled) {
+        let mut needs = route
+            .candidates
+            .iter()
+            .filter_map(|c| Some((c.target.split_once('/')?.0, c.requires.as_deref()?)))
+            .peekable();
+        if needs.peek().is_some() && needs.all(|(h, req)| cfg.missing_grant(h, req).is_some()) {
+            warnings.push(format!("{id}: every candidate requiring a grant lacks one"));
+        } else if route.candidates.iter().all(|c| c.requires.is_none())
+            && let Some(req) = &route.requires
+            && cfg
+                .orchestrator
+                .as_ref()
+                .is_none_or(|o| cfg.missing_grant(&o.harness, req).is_some())
+        {
+            warnings.push(format!(
+                "{id}: keeping work requires {}",
+                cedr_route::pick::grant_names(req)
+            ));
+        }
+    }
+    if facts.is_empty() {
+        facts.push("no grants declared".into());
+    }
+    let state = if warnings.is_empty() { "ok" } else { "warn" };
+    facts.extend(warnings);
+    add(
+        out,
+        "route.grants",
+        state,
+        facts.join("; "),
+        "Review machine grants and the account's offered models",
+    );
+}
+
 pub fn checks(root: &Path) -> Vec<Check> {
     let mut out = vec![];
     add(
@@ -62,6 +152,7 @@ pub fn checks(root: &Path) -> Vec<Check> {
     match &routes {
         Ok(loaded) => {
             let c = &loaded.config;
+            grant_check(&mut out, loaded);
             add(
                 &mut out,
                 "route.config",
@@ -239,6 +330,13 @@ pub fn checks(root: &Path) -> Vec<Check> {
             );
         }
         Err(error) => {
+            add(
+                &mut out,
+                "route.grants",
+                "skip",
+                "no routes config",
+                "Configure Route first",
+            );
             add(
                 &mut out,
                 "route.config",
@@ -903,6 +1001,7 @@ pub fn checks(root: &Path) -> Vec<Check> {
         "route.readers",
         "route.orchestrator",
         "route.targets",
+        "route.grants",
         "route.statusline",
         "route.sync",
         "mcp",

@@ -393,6 +393,40 @@ fn a_timed_out_reviewer_cannot_complete_the_gate() {
 }
 
 #[test]
+fn a_decline_finishes_the_seat_without_starting_a_spare() {
+    let run = Run::new();
+    let config = RUN_CONFIG
+        .replace("[routes.ci]", "[routes.ci]\nfocus = 'security'")
+        .replace(
+            "{ target = \"codex/gpt-test\" }",
+            "{ target = \"codex/gpt-test\", requires = ['cyber.defense'] }",
+        );
+    fs::write(run.scratch.dir.path().join("routes.toml"), config).unwrap();
+    let reply = r#"{"declined":"access unavailable"}"#;
+    run.agent("codex", reply, "", "");
+    run.agent("claude", CLEAN, "", "");
+    let out = run.run(
+        "ci",
+        &["--format", "json", "--grant", "codex=cyber.defense"],
+    );
+    let gate = assert_gate(&out, 3, "incomplete");
+    assert_eq!(
+        gate["declined"],
+        json!({"codex/gpt-test": "access unavailable"})
+    );
+    assert_eq!(gate["incomplete_reports"], json!([]));
+    assert!(!run.scratch.dir.path().join("claude.prompt").exists());
+    assert!(
+        run.read("codex.prompt")
+            .contains("server-side request forgery")
+    );
+    assert_eq!(run.read("reports/codex-gpt-test.md"), reply);
+    let record = run.history().pop().unwrap();
+    assert_eq!(record["declined"], json!(["codex/gpt-test"]));
+    assert!(!record.to_string().contains("access unavailable"));
+}
+
+#[test]
 fn a_spare_replaces_a_harness_without_an_adapter() {
     let run = Run::new();
     run.agent("claude", CLEAN, "", "");

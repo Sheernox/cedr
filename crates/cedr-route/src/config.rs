@@ -40,11 +40,47 @@ pub struct Config {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Machine {
+    #[serde(default)]
+    pub grants: BTreeMap<String, std::collections::BTreeSet<Grant>>,
     /// Harnesses this machine's person does not have; unknown names only warn.
     #[serde(default)]
     pub skip: Vec<String>,
     /// How the app names this machine; default the host name up to its first dot.
     pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+pub enum Grant {
+    #[serde(rename = "cyber.defense")]
+    Defense,
+    #[serde(rename = "cyber.offense")]
+    Offense,
+}
+
+impl std::str::FromStr for Grant {
+    type Err = String;
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value {
+            "cyber.defense" => Ok(Self::Defense),
+            "cyber.offense" => Ok(Self::Offense),
+            _ => Err(format!("unsupported grant {value:?}")),
+        }
+    }
+}
+
+impl std::fmt::Display for Grant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Defense => f.write_str("cyber.defense"),
+            Self::Offense => f.write_str("cyber.offense"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Focus {
+    Security,
 }
 
 /// Sync with the cedr.dev app (docs/route.md, Sync).
@@ -290,6 +326,8 @@ pub struct Orchestrator {
 #[serde(deny_unknown_fields)]
 pub struct Harness {
     #[serde(default)]
+    pub grant_options: BTreeMap<Grant, BTreeMap<String, String>>,
+    #[serde(default)]
     pub expect: Vec<String>,
     pub effort_option: Option<String>,
     pub t3: Option<String>,
@@ -475,6 +513,8 @@ pub enum Spares {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
+    pub focus: Option<Focus>,
+    pub requires: Option<Vec<Grant>>,
     #[serde(default)]
     pub work: String,
     #[serde(default = "default_true")]
@@ -542,6 +582,7 @@ fn default_role() -> String {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Candidate {
+    pub requires: Option<Vec<Grant>>,
     #[serde(default)]
     pub spare: bool,
     pub target: String,
@@ -568,7 +609,38 @@ pub struct Loaded {
     pub warnings: Vec<String>,
 }
 
+#[derive(Serialize)]
+pub struct GrantRow<'a> {
+    pub harness: &'a str,
+    pub grants: Vec<Grant>,
+}
+
 impl Config {
+    pub fn missing_grant(&self, harness: &str, required: &[Grant]) -> Option<Grant> {
+        let held = self.machine.as_ref().and_then(|m| m.grants.get(harness));
+        required
+            .iter()
+            .copied()
+            .find(|g| !held.is_some_and(|set| set.contains(g)))
+    }
+
+    pub fn grant_rows(&self) -> Vec<GrantRow<'_>> {
+        self.harnesses
+            .keys()
+            .map(|h| GrantRow {
+                harness: h,
+                grants: self
+                    .machine
+                    .as_ref()
+                    .and_then(|m| m.grants.get(h))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// Parses and validates config text; `path` only labels errors.
     pub fn parse(text: &str, path: &Path) -> Result<Config> {
         let config: Config = toml::from_str(text).map_err(|e| toml_err(path, text, &e))?;
@@ -590,6 +662,16 @@ impl Config {
             ));
         }
         for (id, route) in &self.routes {
+            if route.focus.is_some() && !route.council {
+                return Err(format!("routes.{id}.focus is for councils only"));
+            }
+            if let Some(required) = &route.requires
+                && (required.is_empty() || route.council)
+            {
+                return Err(format!(
+                    "routes.{id}.requires must be nonempty and is not allowed on council routes"
+                ));
+            }
             if route.candidates.is_empty() {
                 return Err(format!("route {id} has no candidates"));
             }
@@ -668,6 +750,15 @@ impl Config {
                 layer.validate(&format!("routes.{id}.harness_thresholds.{harness}"))?;
             }
             for c in &route.candidates {
+                if c.requires
+                    .as_ref()
+                    .is_some_and(|r| r.is_empty() || c.target == "self")
+                {
+                    return Err(format!(
+                        "route {id}: {} requires must be nonempty and is not allowed on self",
+                        c.target
+                    ));
+                }
                 if c.spare && (!route.council || c.target == "self") {
                     return Err(format!(
                         "route {id}: spare requires a council member other than self"
@@ -790,6 +881,11 @@ impl Config {
             };
             if other.council {
                 return Err(format!("route {id}: {field} {name:?} is a council"));
+            }
+            if field == "judge" && other.requires.is_some() {
+                return Err(format!(
+                    "routes.{name}.requires is not allowed on a judge route"
+                ));
             }
             if field == "judge" && other.judge.is_some() {
                 return Err(format!("route {id}: judge {name:?} is a cascade itself"));
@@ -936,13 +1032,29 @@ pub fn load(path: &Path) -> Result<Loaded> {
         _ => io_err(&org_path)(e),
     })?;
     let org_text = std::str::from_utf8(&org_bytes).map_err(|e| parse_err(&org_path, e))?;
-    let mut merged = parse_shared(org_text, &org_path)?;
+    // Pull rejects machine sections. A pre-existing local copy may still contain one.
+    let mut warnings = Vec::new();
+    let mut merged = match parse_shared(org_text, &org_path) {
+        Ok(config) => config,
+        Err(original) => {
+            let mut doc: toml::Table =
+                toml::from_str(org_text).map_err(|e| toml_err(&org_path, org_text, &e))?;
+            if doc.remove("machine").is_none() {
+                return Err(original);
+            }
+            let rules = toml::to_string(&doc).map_err(|e| parse_err(&org_path, e))?;
+            warnings.push(format!(
+                "{}: ignored [machine] in cached shared routes",
+                org_path.display()
+            ));
+            parse_shared(&rules, &org_path)?
+        }
+    };
     merged.readings = config.readings;
     merged.sync = config.sync;
     merged.machine = config.machine;
     // Who delegates is a fact of this machine, so its own [orchestrator] wins; one naming a harness
     // the org dropped falls back to the shared one rather than breaking every pick.
-    let mut warnings = Vec::new();
     match config.orchestrator {
         Some(o) if merged.harnesses.contains_key(&o.harness) => merged.orchestrator = Some(o),
         Some(o) => warnings.push(format!(
@@ -1041,6 +1153,22 @@ pub fn load_selected(selected: Located) -> Result<Loaded> {
     let bytes = std::fs::read(&path).map_err(io_err(&path))?;
     let text = std::str::from_utf8(&bytes).map_err(|e| parse_err(&path, e))?;
     let mut document: toml::Table = toml::from_str(text).map_err(|e| toml_err(&path, text, &e))?;
+    let ignored_grants: Vec<String> = document
+        .get("machine")
+        .and_then(|m| m.get("grants"))
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .flat_map(|(h, grants)| {
+            grants
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(toml::Value::as_str)
+                .filter(|g| g.parse::<Grant>().is_ok())
+                .map(move |g| format!("ignored repository grant {h:?} {g}"))
+        })
+        .collect();
     let mut ignored = false;
     for section in ["readings", "sync", "machine"] {
         ignored |= document.remove(section).is_some();
@@ -1090,6 +1218,7 @@ pub fn load_selected(selected: Located) -> Result<Loaded> {
     } else {
         Vec::new()
     };
+    warnings.extend(ignored_grants);
     warnings.extend(orchestrator_warning);
     Ok(Loaded {
         config,
@@ -1327,6 +1456,24 @@ mod tests {
             .unwrap_err()
             .contains("self takes no sizes")
         );
+    }
+
+    #[test]
+    fn invalid_grant_requirements_and_focus_are_rejected() {
+        let base = "version=1\n[harnesses.a]\n[routes.r]\n";
+        for rule in [
+            "requires=[]\ncandidates=[{target='a/m'}]",
+            "candidates=[{target='a/m',requires=[]}]",
+            "candidates=[{target='self',requires=['cyber.defense']}]",
+            "council=true\nrequires=['cyber.defense']\ncandidates=[{target='a/m'}]",
+            "requires=['typo']\ncandidates=[{target='a/m'}]",
+            "focus='security'\ncandidates=[{target='a/m'}]",
+            "council=true\nfocus='typo'\ncandidates=[{target='a/m'}]",
+            "requires=['cyber.defense']\ncandidates=[{target='a/m'}]\n[routes.draft]\njudge='r'\ncandidates=[{target='a/m'}]",
+        ] {
+            assert!(parse(&format!("{base}{rule}")).is_err(), "{rule}");
+        }
+        assert!(parse("version=1\n[machine.grants]\na=['typo']").is_err());
     }
 
     #[test]

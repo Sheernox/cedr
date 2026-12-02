@@ -175,7 +175,7 @@ fn merge_sarif_gitlab_and_github_cover_every_severity() {
     std::fs::write(
         dir.join("a.json"),
         json!({"member": "codex/sol", "findings": [
-            {"file": "src/a.rs", "line": 10, "severity": "P0", "claim": "data loss"},
+            {"file": "src/a.rs", "line": 10, "severity": "P0", "claim": "data loss", "cwe": "CWE-20"},
             {"file": "src/b.rs", "line": 20, "severity": "P2", "claim": "slow path"},
         ]})
         .to_string(),
@@ -229,6 +229,7 @@ fn merge_sarif_gitlab_and_github_cover_every_severity() {
         ])
     );
     let first = &sarif["runs"][0]["results"][0];
+    assert_eq!(first["properties"]["tags"], json!(["CWE-20"]));
     assert_eq!(
         first["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
         "src/a.rs"
@@ -247,6 +248,12 @@ fn merge_sarif_gitlab_and_github_cover_every_severity() {
     let gitlab_out = merge("gitlab");
     assert_eq!(gitlab_out.status.code(), Some(1));
     let gitlab: Value = serde_json::from_slice(&gitlab_out.stdout).unwrap();
+    assert!(
+        gitlab[0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("CWE-20")
+    );
     let sevs: std::collections::BTreeMap<String, String> = gitlab
         .as_array()
         .unwrap()
