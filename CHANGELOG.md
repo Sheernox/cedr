@@ -2,6 +2,41 @@
 
 Every release of the `cedr` CLI, newest first. The GitHub release notes for a version are its entry here. The design contracts are [docs/route.md](docs/route.md) (Route and the MCP server), [docs/council.md](docs/council.md) (Council), [docs/design.md](docs/design.md) (Guard), [docs/sync.md](docs/sync.md) (Sync), [docs/monitor.md](docs/monitor.md) (Monitor), [docs/compare.md](docs/compare.md) (Compare), [docs/bench.md](docs/bench.md) (Bench), [docs/doctor.md](docs/doctor.md), [docs/update.md](docs/update.md) and [docs/telemetry.md](docs/telemetry.md); the user guides are at [cedr.dev/docs](https://cedr.dev/docs).
 
+## v0.17.0 (2026-12-02)
+
+<img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.17.0.png" alt="cedr v0.17.0: security routing" width="770">
+
+**v0.17.0** · 4 changes from 1 contributor
+
+### Highlights
+**Security work goes only to accounts a vendor approved for it.** Vendors gate cyber capability by account: Anthropic's Cyber Verification Program, OpenAI's Daybreak and Google's Fairwind. A machine now declares what its accounts hold as grants, `cyber.defense` and `cyber.offense`, under `[machine] grants` in its own `routes.toml`. A candidate with `requires` is skipped as `ungranted` on a machine without the grant. Cedr never checks a grant by sending a model a request. See [docs/route.md](docs/route.md), Grants.
+
+**A pick can stop and ask.** A route with `requires` gates the orchestrator too: when no granted delegate is free and the orchestrator lacks the grant, `cedr route pick` prints `stop:` and exits `4` (JSON `"stop": true`) instead of keeping the work. This also applies when the route is switched off.
+**Upgrade step:** scripts that treat every non-zero pick as "keep the work" should handle exit 4 as "ask the user".
+
+**A security council.** A council route can set `focus = "security"`: the `cedr council run` brief and `cedr council skill --focus security` add a security checklist asking for an exploit scenario with every finding, and findings may carry a CWE id that SARIF and GitLab output use.
+
+### Features
+- **Grant commands:** `cedr route grants`, `cedr route grant <harness> <grant>` and `cedr route revoke <harness> <grant>` list and edit `[machine] grants` in the user file, keeping its comments. MCP adds `route_grants` and `council_skill`.
+- **Access programs:** a harness's `grant_options` add target options to a granted pick, so a Codex pick carries `cyberAccessProgram` (`daybreak_blue` or `daybreak_red`), and `cedr council run` passes it as `--cyber-access-program`.
+- **Refused verdict:** `cedr route verdict <id> refused` records work a vendor's safeguards declined or answered through another model. `cedr route stats` counts it, and it syncs with history.
+- **Declined reviews:** a reviewer that cannot review replies `Declined: <reason>` (or JSON `"declined"`). It does not count towards the quorum and is never replaced in the same run; merge JSON lists it under `declined`.
+- **CI grants:** `cedr council run --grant <harness>=<grant>` and the Action input `council-grants` grant access for one run where no user file exists.
+- **Doctor:** `route.grants` lists each harness's grants and warns about routes no declared grant can serve, and about grants a provider shows no sign of.
+- **Machine snapshot:** `cedr route sync` sends each harness's grants, so the app can show them.
+
+<details>
+<summary>Full changelog</summary>
+
+#### What's Changed
+* docs(route): contract for cyber grants, security councils and refused work
+* docs(council): a declined review is complete and never replaced in the same run
+* feat(route): route security work by each account's cyber access
+* chore(release): cedr 0.17.0 routes security work by cyber access
+
+**Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.16.1...v0.17.0
+</details>
+
 ## v0.16.1 (2026-12-01)
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.16.1.png" alt="cedr v0.16.1: current prices" width="770">
