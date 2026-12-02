@@ -33,13 +33,15 @@ candidates = [
 - `spares = "all" | "quorum"`, default `"all"`: how many spares step in.
 - `strict = true | false`, default `false`: text reports must end with the end marker to count (see Strict mode). Set on a route that is not a council, it is a validation error.
 - A candidate may set `spare = true`. A spare on a non-council route, or on `self`, is a validation error.
+- `focus = "security"`, default unset: the run brief and `cedr council skill --focus security` add the security checklist (see Procedure). Any other value, or `focus` on a route that is not a council, is a validation error. Plan JSON gains `"focus"` (the string, or null).
+- A member may set `requires` (route.md, Grants): on a machine without the grant it is skipped as `ungranted:<grant>`, which makes it a vacancy a spare may fill. Spares are seated only when they hold their own `requires`. A council's route-level `requires` is a validation error, since a council has no `self` to gate.
 - Spares do not count towards `quorum` validation (quorum must be within the regular members) or the `sizes` shortfall check. The default quorum is over regular members.
 
 ## Plan
 
 `cedr council plan <route> [--size small|medium|large] [--avoid H]... [--member H/M]... [--no-record] [--format text|json|t3]` runs Route's pick on a council route (an error for any other route) and records each member's pick. Every member pick shares one new run id (route.md, History). `--no-record` records nothing, for a question that will not be merged. Text and `t3` output are the pick's, followed by `quorum <n>: <eligible> eligible, run <run>`. JSON is the pick JSON plus `"quorum": n`, `"quorum_reachable": bool` and `"run": "r-..."`. Exit 0 when the eligible members reach the quorum, 3 when some are eligible but fewer than the quorum (start them anyway; the merge will report the council incomplete), 1 when none are, 2 on error.
 
-A spare stays out unless a regular member cannot take this review. A vacancy is a regular member that takes this size but is avoided, unresolved, or whose plan state does not take this size (including absent, not installed, conserve for this size, out). A member whose `sizes` leave out this size is not a vacancy: it chose not to review.
+A spare stays out unless a regular member cannot take this review. A vacancy is a regular member that takes this size but is avoided, ungranted, unresolved, or whose plan state does not take this size (including absent, not installed, conserve for this size, out). A member whose `sizes` leave out this size is not a vacancy: it chose not to review.
 - `spares = "all"`: one spare per vacancy. `spares = "quorum"`: only enough to bring eligible members up to the quorum.
 - Order: as listed, preferring a harness (vendor) not already among the delegates. A spare must itself take this size and state; otherwise try the next. Pair each spare with a vacancy in vacancy order.
 - JSON: each delegate gains `"spare_for": "<harness>/<family or model of the vacant member>"` when it is a spare (omit otherwise). The plan gains `"fixes"`, `"advisory"`, `"rounds"` (number, or null for unlimited) and `"strict"` (bool).
@@ -50,7 +52,11 @@ A spare stays out unless a regular member cannot take this review. A vacancy is 
 
 ## Run
 
-`cedr council run <route> [--size small|medium|large] [--base REF | --diff RANGE] [--head REF] [--member H/M]... [--timeout SECS] [--require-api-keys] [--out DIR] [--report-json FILE] [--format text|json|github|sarif|gitlab]`
+`cedr council run <route> [--size small|medium|large] [--base REF | --diff RANGE] [--head REF] [--member H/M]... [--grant H=GRANT]... [--timeout SECS] [--require-api-keys] [--out DIR] [--report-json FILE] [--format text|json|github|sarif|gitlab]`
+
+- `--grant <harness>=<grant>` (repeatable) adds a grant for this run only, on top of the machine's, for CI where no user file exists. An unknown grant is a usage error (exit 2).
+- A member seated with `requires` runs with its harness's `grant_options` (route.md, Grants). For Codex the option `cyberAccessProgram` becomes `--cyber-access-program <value>`; options a harness's adapter cannot pass are reported on stderr and the member is skipped rather than run without them.
+- A member whose CLI reports that its safeguards blocked the review (Codex's `cyber_policy` error, Claude's refusal stop reason), or whose reply is a decline (see Reports), is declined: it does not count towards quorum, and a spare is seated for it when the route's `spares` policy would have seated one for a vacancy, once, in the same run. The decline is saved as the member's report.
 
 - Plans and records one run using the same rules as `council plan`. The `claude` and `codex` harnesses are supported. A harness with no headless adapter is skipped and reported on stderr. Spares fill those seats according to the route's policy. With explicit `--member` selections, skipped members are never replaced.
 - Gives every member the same brief with the Council procedure, the diff and the text report format. By default the diff is from the merge base of `HEAD` and the default branch (the local `origin/HEAD` ref, falling back to `main`) to `HEAD`. Use `--base REF` to choose another base, or `--diff A..B` or `--diff A...B` to supply the exact range. Use `--head REF` to review another commit. This replaces `HEAD` in the default diff and selects the commit exported for reviewers. An explicit `--diff` still takes its exact endpoints. Reviewers inspect committed files in independent temporary exports that are removed after the run, including on Ctrl-C.
@@ -98,11 +104,15 @@ jobs:
 
 Replace `review.release` with your configured route and `vX.Y.Z` with the [latest release](https://github.com/Sheernox/cedr/releases/latest).
 
+A runner has no user file, so it holds no grants. When your security council's members need them and your API keys' accounts hold that access, set `council-grants` to space-separated `<harness>=<grant>` pairs (for example `claude=cyber.defense codex=cyber.defense`); each becomes a `--grant`.
+
 ## Reports
 
 One report per member, in either form:
 
-- JSON: `{"member": "<harness>/<model>", "pick": "p-...", "score": 8, "findings": [{"file": "src/a.rs", "line": 12, "severity": "P1", "claim": "...", "scenario": "..."}]}`. `pick`, `score` and `scenario` are optional; `findings` may be empty (reviewed, nothing found).
+- JSON: `{"member": "<harness>/<model>", "pick": "p-...", "score": 8, "findings": [{"file": "src/a.rs", "line": 12, "severity": "P1", "claim": "...", "scenario": "...", "cwe": "CWE-89"}]}`. `pick`, `score`, `scenario` and `cwe` are optional; `findings` may be empty (reviewed, nothing found). `cwe` is `CWE-` and 1 to 5 digits; anything else is an error. `{"member": "...", "declined": "<reason>"}` is a decline: the member could not review (its safeguards refused, or its access does not cover the change); `findings` and `score` must then be absent, and the reason is one line of at most 200 characters.
+- Declines in text: a line `Declined: <reason>` (any case, with the Markdown wrappers a finding line may have) makes the report a decline, unless the report also has findings, which is an error. A decline is a complete report in strict mode without the end marker.
+- A text finding may end with ` - CWE-<n>` after the scenario, or in place of it; it is read as `cwe`, not as the scenario.
 - Text: lines of the form `<file>:<line> - <P0|P1|P2|P3> - <claim>` with an optional ` - <scenario>`, as review briefs ask for. The fields may be separated by a spaced hyphen, en dash (U+2013) or em dash (U+2014), or by ` | ` (a Markdown table row, its outer pipes dropped), with mixed separators accepted; a line may open with a list marker (`-`, `*`, `+`, `1.`, `1)`), headings and blockquote prefixes are removed, task-list boxes are removed, and backticks or bold around the location, severity or claim are dropped. A line `Score: <n>/10` sets the score; the last such line counts. A line `No findings.` (any case, bold or listed) says the member found nothing. Paths may contain spaces, and `file:line:column` uses the line and discards the column. Text severities are case-insensitive. Only paired Markdown wrappers are removed from locations; code quotes protect literal filename characters such as leading underscores. Separators inside a path are preserved by locating the severity field first. A separator-delimited severity marks a finding even when its location is invalid; invalid ranges, anchors or Markdown-link locations return an error instead of losing the finding. Other severity forms attached directly to a location, such as `file:12 (P1)` or `file:12 - P1: claim`, are errors, as are unparsed severity-prefixed lines and standalone severity labels, including headings or sub-bullets in a multiline finding. Comma and middle-dot separators next to a location and severity are refused; use a documented separator or JSON. Commentary that does not resemble a finding or severity label is ignored, including `file:12 (round-1 P1): fixed` and `I checked file:12 for P1 issues.`. A direct severity next to a location, such as `` `file:12` P1: fixed ``, is still a malformed finding and must use prose without that shape. Verification prose such as `The round-6 P1 at file:12 is fixed.` and `Verified P1 fix in file:12.` is commentary, as are quoted revision-brief headings without finding fields. Prefer `file:12 fixed - reason` when confirming a fix. Severity names in path segments (such as `src/p1/a.rs`) are not labels. Explicit finding labels (including numbered `Finding 1:` labels) and location-led sentences naming a severity are malformed findings, except for the documented fixed or rebutted replies and prior-round parentheticals. Other lines are ignored. The member comes from the argument (`<member>=<path>`).
 
 A text report without findings must explicitly indicate a completed review: it is an error (exit 2, naming the file) when it is empty or whitespace, or when it has no findings, no valid score and no `No findings.` line, since a failed or cut-off reply is not a clean review. A line with a separator-delimited severity field (`P0` to `P3`, case-insensitive) that cannot be read as a finding is an error naming the file and its line number, never a dropped finding. A report containing findings does not require a score: these completion checks only reject empty or unrecognizable replies and cannot detect truncation after findings started. Reviewers should end with the requested score. Strict mode detects truncation: a text report must then end with the end marker, and JSON is structurally complete once it parses. A JSON report with `"findings": []` is a complete, clean review.
@@ -127,7 +137,7 @@ When the merge is not strict, the marker changes nothing about the gate.
 
 1. Findings are grouped by file. Within a file, sorted by line, a finding joins the previous group when its line is at most 3 after that group's last line; otherwise it starts a new group.
 2. A group's severity is the most severe of its findings, its line the lowest, and its members the distinct members that reported in it. Every finding is kept with its member, severity, line, claim and scenario: dissent is shown, never voted away.
-3. Reviewers are the distinct members across all reports, findings or not.
+3. Reviewers are the distinct members across all reports, findings or not, except declines: a declined member is not a reviewer, has no score, and is listed in `declined`.
 4. Gate: `block` when any group is at or above the blocking severity, whoever reported it and however many reviewed; otherwise `pass` when reviewers reach the quorum; otherwise `incomplete`, a neutral result that is never a silent pass.
 
 5. Next: `revise` when the gate blocks, is not stalled and rounds remain (or are unlimited); otherwise `done`.
@@ -148,7 +158,7 @@ JSON output:
 
 The other formats are local output only, one result per group at the group's file and lowest line, with the group's headline as the message and its reporting members named in it. `--format github` prints one workflow annotation per group (`::error` for P0 and P1, `::warning` for P2, `::notice` for P3; the title is the severity and its members). `--format sarif` prints the SARIF 2.1.0 shape from [design.md](design.md) with one rule per severity (`P0` to `P3`) and level `error`, `error`, `warning` or `note`. `--format gitlab` prints the GitLab Code Quality shape with severity `blocker`, `critical`, `major` or `minor`. Every format keeps the gate exit code.
 
-`brief` is present only when `next` is `revise`. `scores` has every reviewer, null when it gave none. The JSON also has `"strict"` (bool) and `"incomplete_reports"` (members, sorted; always empty when not strict).
+`brief` is present only when `next` is `revise`. `scores` has every reviewer, null when it gave none. The JSON also has `"strict"` (bool), `"incomplete_reports"` (members, sorted; always empty when not strict) and `"declined"` (`{"<member>": "<reason>"}`, empty when none). Findings carry `"cwe"` (string or null). Text adds, after the incomplete-report lines, `declined: <member> (<reason>)` for each decline, and a group's line ends with ` <cwe>` when its most severe finding has one. SARIF results carry a finding's `cwe` as a `CWE-<n>` entry in `properties.tags`; GitLab issues add it to `description`. History records add `declined` (member names only, never reasons), written only when non-empty, and sync it.
 
 - The last line that looks like a score is the only candidate: an off-scale last line gives no score, never an earlier one. Accept `Score: 7/10`, `**Score:** 7/10`, `## Score: 7/10`, `> Score: 7/10`, `Score: 7/10 (solid)`, `Score: **7**/10`, `Overall score: 7/10`, `| Score | 7/10 |`, `SCORE 7 / 10.`. Reject `score: 8/10 once the tests pass`, `score/a.rs:1 - P1 - x`, `score.rs:12 - P1 - 3/10 of the time`, and a list item `- Score: 7/10` only when it is not the last non-empty line of the reply (a quoted example). Normalize -0 to 0.
 - `cedr council merge --previous <file>` (MCP `previous`): the JSON output of the previous round's merge. Stall: the gate blocks, the previous gate blocked, and every blocking group now matches a blocking group then (same file, lines at most 10 apart). A stalled merge has `next: done` and `"stalled": true` (false otherwise; always present in JSON), text `next: done (stalled: the same blocking findings returned, so this goes to a person)`, no brief.
@@ -159,7 +169,7 @@ The other formats are local output only, one result per group at the group's fil
 
 ## Procedure
 
-`cedr council skill` prints the Council procedure as plain Markdown (exit 0, text only). It describes independent reviews, acting on `fixes` and `advisory`, saving the previous merge and recording member scores.
+`cedr council skill [--focus security]` prints the Council procedure as plain Markdown (exit 0, text only). It describes independent reviews, acting on `fixes` and `advisory`, saving the previous merge and recording member scores, and tells reviewers to reply `Declined: <reason>` rather than a partial review when they cannot review. With `--focus security` (and in the brief of a council with `focus = "security"`) it adds a security checklist: authentication and authorization, injection, secrets and credentials, cryptography, server-side request forgery, deserialization, path handling, dependency and supply-chain changes, and data exposure in logs and errors; every finding needs an exploit scenario a reader could follow, and should name its CWE when one fits. The checklist asks reviewers to find and explain weaknesses in the change, not to write working exploits.
 
 ## Record
 
@@ -190,6 +200,7 @@ Groups are in the merge's order (most severe first, then file and line); every f
 | Tool | Arguments | Returns |
 |---|---|---|
 | `council_plan` | `route`, `size?`, `avoid?`, `models?`, `members?` | The plan JSON |
+| `council_skill` | `focus?` | The procedure Markdown of `cedr council skill` |
 | `council_merge` | `reports` (array of report JSON objects), `route?`, `run?`, `author_pick?`, `quorum?`, `block?`, `rounds?`, `round?`, `previous?` | The merge JSON (recorded) |
 | `council_stats` | `route?`, `since?` | Council stats rows |
 

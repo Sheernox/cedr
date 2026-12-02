@@ -55,6 +55,7 @@ models = []               # model ids to resolve against when no readings source
 billing = "plan"          # plan (limit windows) | api (a key billed per token: no windows, always ready)
 command = "claude"        # optional: the program this harness runs; absent on a machine without it (see Machine checks)
 reader = "claude-statusline"  # optional: the built-in reader its plan usage should come from (see Machine checks)
+grant_options = {}        # optional: target options a granted pick adds, per grant (see Grants)
 
 [harnesses.claude.thresholds]         # optional: any [thresholds] key, for this plan
 weekly_conserve = 70
@@ -80,6 +81,15 @@ auto = true               # default true: sync in the background after picks, ve
 [machine]                 # optional, this machine only
 skip = ["antigravity"]    # harnesses this machine's person does not have, even when the routes name them
 # name = "work-laptop"    # how the app names this machine; default the host name up to its first dot
+grants = { claude = ["cyber.defense"], codex = ["cyber.defense", "cyber.offense"] }   # see Grants
+
+[routes."security.offense"]
+work = "Authorized penetration testing and proof-of-concept exploits"
+requires = ["cyber.offense"]   # optional: grants the orchestrator needs to keep this work (see Grants)
+candidates = [
+  { target = "codex/sol", effort = "high", requires = ["cyber.offense"] },   # requires: skipped without the grant
+  { target = "self" },
+]
 
 [routes."review.code"]
 work = "Independent correctness and security review"
@@ -116,6 +126,7 @@ weekly_out = 98
 - `sizes` limits a candidate to the listed work sizes. It must not be empty, and `self` takes none. On a council it sets which members review which sizes, and every size must keep at least the quorum (see [council.md](council.md), Config).
 - The rules hash is the first 7 hex characters of SHA-256 over the file bytes.
 - `command` is a program name (no `/` or `\`, no arguments) or, in a machine's own file only, an absolute path; `reader` is `codex`, `muse`, `grok` or `claude-statusline`. Both are allowed in shared routes because neither runs anything: Cedr only looks the program up and compares the hint with the local readings sources. Shared routes refuse a path, which would tell whoever edits them which files exist on members' machines. `[machine] skip` names defined harnesses or none (an unknown name is a warning, not an error, so an org dropping a harness never breaks a machine).
+- `requires` (on a route or a candidate) and `[machine] grants` take grant names from the list in Grants; any other name fails validation, as do an empty `requires`, `requires` on `self`, and `requires` on a judge route. `grants` keys follow `skip`: an undefined harness is a warning. `grant_options` keys are grant names; each value is a table of option ids to string values.
 
 ## Thresholds
 
@@ -197,6 +208,24 @@ An org's shared routes assume every member has the same plans; each machine chec
 - **T3 Code's view**: on a machine whose readings include the `t3` source, T3 Code's provider cache for a plan harness's instance, when checked in the last hour (T3 Code refreshes it while it runs), decides further: disabled in T3 Code is absent (`<harness> disabled in T3 Code`), signed out (`auth.status` `unauthenticated`; no status or `unknown` is not signed out) is absent (`<harness> signed out in T3 Code`), and `installed` true makes a harness whose `command` is not found present. An older cache, or a machine without the `t3` source, is not consulted.
 - **Stale machine file**: a harness with `billing = "plan"` and a `reader` hint, not absent, is stale when the local file has no `[[readings]]` source of that kind for it and the merged readings have no entry for it (so an `http`, `file` or `command` feed that covers it is enough). It means the routes gained a plan after this machine was set up. Each stale harness adds the warning `this machine has no <reader> usage reader for <harness>, which the routes expect: rerun "Set up this machine" in the app, or add [[readings]] kind = "<reader>", harness = "<harness>"` to stderr and to a pick's `warnings`. The harness keeps routing as `unknown`; the warning is the only change.
 
+## Grants
+
+Vendors gate cyber capability by account: the same model may take security work on one account and refuse it, or answer through a weaker model, on another. A grant is this machine's statement that a harness's account holds such access. Like `skip`, it is a fact of the machine, so `[machine] grants` is read only from the trusted user file (or `--config` and `$CEDR_ROUTES`); a repository file's or the org's shared routes' `[machine]` is ignored with a warning, as for `skip`.
+
+| Grant | Covers |
+|---|---|
+| `cyber.defense` | Vulnerability analysis and triage, secure fixes, threat models, detections and other defensive security work |
+| `cyber.offense` | Authorized penetration testing, red teaming and proof-of-concept exploits |
+
+`cyber.offense` does not imply `cyber.defense`; a machine lists every grant it holds. Cedr never checks a grant by sending a model a request, and never calls an account verified: a grant is what the user declared.
+
+- **Candidates**: a candidate with `requires` is eligible only when its harness holds every grant listed. Otherwise it is skipped as `<harness>=ungranted:<grant>` (the first missing grant, in the order listed), before its pool state is read, and it counts as skipped for the reason and `fallback`.
+- **Routes**: a route with `requires` gates `self`. When the walk reaches `self`, or ends with no delegate, and the orchestrator's harness (see Route tag) lacks a listed grant, or no orchestrator is set, the work is neither delegated nor kept: the pick stops with reason `no granted delegate: <skipped>`, `"stop": true`, `"delegates": []`, and exit 4. The orchestrator should tell the user and wait, not attempt the work. A route without `requires` never stops.
+- **Options**: when a pick's delegate has `requires`, the harness's `grant_options` for each required grant (in order, later keys winning) are merged into its T3 target's `options`, after effort. A Codex harness uses `grant_options = { "cyber.defense" = { cyberAccessProgram = "daybreak_blue" }, "cyber.offense" = { cyberAccessProgram = "daybreak_red" } }`, the access programs Codex's `--cyber-access-program` takes; harnesses whose access follows the account need none.
+- **Refusals**: a delegate whose work a vendor's safeguards declined or rerouted to another model gets the verdict `refused` (see History and verdicts). Re-pick only among granted candidates; a refusal is not a reason to try an ungranted model with the same request.
+
+`cedr route grants [--format text|json]` lists each harness's grants: text `<harness> <grant>, <grant>` (or `<harness> none`), JSON `[{"harness", "grants"}]` for every defined harness, sorted by harness. `cedr route grant <harness> <grant>` and `cedr route revoke <harness> <grant>` edit `[machine] grants` in the trusted user file (never a repository file, and also when `[sync] routes = "org"`, since grants are the machine's), keeping its comments and layout, and print `<path>: <harness> <granted|revoked> <grant>`. Granting a grant already held, or revoking one not held, changes nothing and exits 0. An unknown grant or harness exits 2.
+
 ## Pool state
 
 For a harness and model, over every window that applies to the model (shared windows plus `model_windows` whose `model` is in the id):
@@ -245,11 +274,11 @@ A family's newest offered version is in preview when `[evaluation] models` is no
 
 `pick(route, size, avoid)` walks the tiers in order:
 
-1. A disabled route keeps the work (`disabled`). A `self` tier ends the walk.
-2. A candidate whose `sizes` leaves out this size is not part of this pick, and counts for nothing below. Each other candidate: skipped as `<harness>=avoided` when avoided, `=unresolved` when its model does not resolve, `=<state>` when not eligible. Eligible: ready always; conserve for `conserve_sizes`; unknown for `unknown_sizes`; out and absent never.
+1. A disabled route keeps the work (`disabled`). A `self` tier ends the walk, unless the route's `requires` stops it (see Grants).
+2. A candidate whose `sizes` leaves out this size is not part of this pick, and counts for nothing below. Each other candidate: skipped as `<harness>=avoided` when avoided, `=ungranted:<grant>` when its harness lacks a grant it requires, `=unresolved` when its model does not resolve, `=<state>` when not eligible. Eligible: ready always; conserve for `conserve_sizes`; unknown for `unknown_sizes`; out and absent never.
 3. Council routes take eligible regular members, then fill vacancies with configured spares, with reason `council` (see [council.md](council.md)).
 4. Otherwise the tier's candidates are ranked: ready plans, then API keys (so plan headroom is used before per-token spend), then plans whose state is unknown, then conserving ones; within each, the lowest use wins (unknown use last). Reason: `fallback:<skipped,...>` when anything was skipped so far; `balanced:<winner use>` plus `<<other>=<use>,...` when the tier has more than one candidate; else `primary`. Use shows as `N%`, `?` when unknown, or `key` for an API key.
-5. No delegate: reason `no eligible delegate: <skipped>`, `no candidate for <size> work` when nothing was skipped and `sizes` emptied a tier, or `orchestrator-only route`.
+5. No delegate: on a route whose `requires` the orchestrator lacks, the stop in Grants; otherwise reason `no eligible delegate: <skipped>`, `no candidate for <size> work` when nothing was skipped and `sizes` emptied a tier, or `orchestrator-only route`.
 6. A delegate whose model resolved to a preview version has ` (preview)` appended to its reason and `"preview": true`; every other delegate has `"preview": false`. A delegate whose effort was lowered to one its model offers has ` (<effort asked> not offered)` appended after that (see Model options).
 
 `manual(<harness>/<model>, effort)` tags a model the user named: a known id is kept, a family resolves to its newest version, an unknown name with no model list is kept as named, and an unknown name with a model list is an error. Reason `user-named`.
@@ -279,7 +308,7 @@ The destination is `--config PATH` or the user file, regardless of repository co
 - A file with `[sync] routes = "org"` refuses these edits, since its routes come from the org: change them where the org keeps them.
 - Creating and deleting routes is done in the file.
 
-The MCP server exposes `route_show` and `route_models` but no editing: which plans and models an agent may use is the user's decision, not the agent's.
+The MCP server exposes `route_show`, `route_models` and `route_grants` but no editing: which plans, models and grants an agent may use is the user's decision, not the agent's.
 
 ## Cascade
 
@@ -306,7 +335,7 @@ Who delegates is usually a fact of the machine rather than of shared routes, so 
 
 ## Commands
 
-All take `--config PATH`; picks also take `--readings`, `--models`, `--no-record`. Exit codes: 0 delegate to the printed target, 1 keep the work, 2 usage, config or I/O error.
+All take `--config PATH`; picks also take `--readings`, `--models`, `--no-record`. Exit codes: 0 delegate to the printed target, 1 keep the work, 2 usage, config or I/O error, 4 stop: the route needs a grant that no eligible delegate and not the orchestrator holds (see Grants).
 
 | Command | Does |
 |---|---|
@@ -314,14 +343,16 @@ All take `--config PATH`; picks also take `--readings`, `--models`, `--no-record
 | `cedr route pick <route> [--size small\|medium\|large] [--avoid H]... [--judges P \| --escalates P] [--format text\|json\|t3]` | Pick and record; `--judges`/`--escalates` link a cascade's judge or escalation to its draft pick `P` |
 | `cedr route manual <harness>/<model> [--effort E] [--format ...]` | Tag a named model and record |
 | `cedr route pools [--format text\|json]` | Each harness's state, plus one row per model window family a route's target uses, by its name or any offered version it stands for (an evaluation may hold a pick to an older one) |
-| `cedr route list` | Routes with their tier chains, and `judge <route> -> <escalate route or self>` after a cascade's chain |
+| `cedr route list` | Routes with their tier chains, a candidate with `requires` followed by `[requires <grant>, ...]`, a route with `requires` followed by `requires <grant>, ...`, and `judge <route> -> <escalate route or self>` after a cascade's chain |
 | `cedr route show <route> [--readings F] [--models F] [--format text\|json]` | What the route would pick at each size right now, and each candidate's model, state, sizes taken and thresholds; records nothing |
 | `cedr route models [--readings F] [--models F] [--format text\|json]` | The model ids each harness offers, for use in targets |
 | `cedr route thresholds [--harness H] [--route R] [--set KEY=VALUE]... [--unset KEY]... [--format text\|json]` | Without `--set` or `--unset`, print the thresholds for that scope and which layer each comes from; with them, edit that layer (see Editing) |
 | `cedr route add <route> <target> [--effort E] [--tier N] [--sizes S,S] [--at N]` | Add a candidate, or update the one with that target (see Editing) |
 | `cedr route remove <route> <target>` | Remove a candidate |
 | `cedr route enable <route>`, `cedr route disable <route>` | Turn a route on or off |
-| `cedr route verdict <pick-id> accepted\|reworked\|redone\|rejected [--task ID] [--note TEXT] [--session ID]` | Record a verdict |
+| `cedr route grants [--format text\|json]` | Each harness's grants on this machine (see Grants) |
+| `cedr route grant <harness> <grant>`, `cedr route revoke <harness> <grant>` | Declare or withdraw a grant in the user file |
+| `cedr route verdict <pick-id> accepted\|reworked\|redone\|rejected\|refused [--task ID] [--note TEXT] [--session ID]` | Record a verdict |
 | `cedr route stats [--route R] [--since YYYY-MM-DD] [--format text\|json]` | Picks, verdicts, time to verdict, cascade outcomes and matched Monitor usage per route, model and preview status |
 | `cedr route history [--route R] [--unjudged] [--limit N] [--format text\|json]` | The latest records, newest first (default 20, at most 500): picks with their latest verdict, and council results. `--unjudged` shows only picks without a verdict |
 | `cedr route import <routing.toml>` | Print a `routes.toml` converted from a T3 Code delegation `routing.toml` (see Import) |
@@ -329,9 +360,9 @@ All take `--config PATH`; picks also take `--readings`, `--models`, `--no-record
 | `cedr route sync [--push-only\|--pull-only] [--quiet]` | Push history, pull the org's shared routes and send the machine snapshot (see Sync); `--quiet` prints only errors |
 | `cedr mcp` | MCP server on stdio |
 
-Text output of a pick: the tag, then `  <harness>/<model> role=<role>`, then `  brief starts: <prefix>` when set. A cascade route adds, after its delegates, `  cascade: judge <judge route>, escalate <escalate route or self>`. `t3` output is for orchestrators that start work through T3 Code's `delegate_task`: the tag, `  delegate_task role=<role> target=<json>` with `{"providerInstanceId", "model", "options"}` where options is `{<effort_option>: <effort>}` or `{}`, then the prefix line, then the cascade line. When the work is kept: `keep: <route> (<reason>); <orchestrator summary>` and exit 1. A council with skipped members adds `absent (report, never substitute): <skipped>`. Warnings (stale evaluation, readings failures) go to stderr, and `cedr mcp` writes them to its stderr as well.
+Text output of a pick: the tag, then `  <harness>/<model> role=<role>`, then `  brief starts: <prefix>` when set. A cascade route adds, after its delegates, `  cascade: judge <judge route>, escalate <escalate route or self>`. `t3` output is for orchestrators that start work through T3 Code's `delegate_task`: the tag, `  delegate_task role=<role> target=<json>` with `{"providerInstanceId", "model", "options"}` where options is `{<effort_option>: <effort>}` or `{}`, then the prefix line, then the cascade line. When the work is kept: `keep: <route> (<reason>); <orchestrator summary>` and exit 1. When the pick stops: `stop: <route> (<reason>); ask the user before doing this work` and exit 4. A council with skipped members adds `absent (report, never substitute): <skipped>`. Warnings (stale evaluation, readings failures) go to stderr, and `cedr mcp` writes them to its stderr as well.
 
-`route show` JSON is `{"id", "work", "enabled", "council", "role", "rules", "picks", "candidates"}`. `picks` has one `{"size", "targets", "reason"}` per size: the targets a pick would choose and its reason (a delegate's, or why the work is kept). Each candidate is `{"target", "effort", "tier", "sizes", "model", "state", "summary", "takes", "thresholds"}`: `model`, `state` and `summary` are what a `medium` pick sees, null for `self` or an unresolved model; `takes` lists the sizes it would accept now; `thresholds` is the rows described next, empty for `self`. `route thresholds` JSON is those rows: `[{"key", "value", "from"}]`, where `from` is `route harness`, `route`, `harness`, `thresholds` or `default`. `route models` JSON is `[{"harness", "models"}]`.
+`route show` JSON is `{"id", "work", "enabled", "council", "role", "rules", "picks", "candidates"}`. `picks` has one `{"size", "targets", "reason"}` per size: the targets a pick would choose and its reason (a delegate's, or why the work is kept). The route object adds `"requires"` (a list, empty when unset). Each candidate is `{"target", "effort", "tier", "sizes", "requires", "granted", "model", "state", "summary", "takes", "thresholds"}`, where `requires` is the candidate's list and `granted` whether this machine holds all of it (true when the list is empty), and: `model`, `state` and `summary` are what a `medium` pick sees, null for `self` or an unresolved model; `takes` lists the sizes it would accept now; `thresholds` is the rows described next, empty for `self`. `route thresholds` JSON is those rows: `[{"key", "value", "from"}]`, where `from` is `route harness`, `route`, `harness`, `thresholds` or `default`. `route models` JSON is `[{"harness", "models"}]`.
 
 JSON output of a pick:
 
@@ -340,8 +371,10 @@ JSON output of a pick:
  "delegates": [{"id": "p-1a2b3c4d5e6f", "target": "codex/gpt-6.1-sol", "harness": "codex", "model": "gpt-6.1-sol",
    "effort": "high", "state": "ready", "reason": "primary", "preview": false, "summary": "codex w4%", "tag": "[route ...]",
    "prefix": "", "t3": {"providerInstanceId": "codex", "model": "gpt-6.1-sol", "options": {"reasoningEffort": "high"}}}],
- "skipped": [], "reason": null, "cascade": null, "warnings": []}
+ "skipped": [], "reason": null, "stop": false, "cascade": null, "warnings": []}
 ```
+
+Each delegate also has `"requires"` (its candidate's list, empty when unset), and its `t3.options` carries any `grant_options` (see Grants). `stop` is true only for the stop in Grants, where `reason` says why and `delegates` is empty.
 
 `cascade` is `{"judge": "<route>", "escalate": "<route>" | null}` on a cascade route (null escalate: the orchestrator takes escalated work) and null otherwise, including when the work is kept.
 
@@ -360,9 +393,10 @@ Append-only JSON lines in `$XDG_STATE_HOME/cedr/route-history.jsonl` (default `~
 - `preview`, `run`, `judges` and `escalates` are written only when set.
 - A run ties picks that belong together: `r-` and 12 lowercase hex characters. Each pick on a cascade route starts a run; its judge and escalation picks carry the draft's run plus `judges` or `escalates` with the draft's id. Every member pick of one `cedr council plan` shares a new run.
 - A `council` record is written by `cedr council merge` (council.md, Record): `id` is `c-` and 12 lowercase hex characters, `run` the plan's run or null, `route` the council route or null, `groups` the merged groups per severity, `findings` the findings each reviewer reported (zero included). It holds counts only, never files, lines or claims.
+- `verdict` is `accepted`, `reworked`, `redone`, `rejected` or `refused`. `refused` means a vendor's safeguards declined the work or answered through another model; it counts like `rejected` for the accepted percent (a verdict recorded, not accepted).
 - A verdict needs a recorded pick id; the latest verdict for an id counts. Notes are one line of at most 120 characters. History holds no briefs, prompts, code or credentials.
 - `--session` explicitly links the latest verdict to a local Monitor session. Pass a stored `s-` id (12 hex digits) or a native session id. Route hashes native ids using the pick’s harness and [Monitor’s session id format](monitor.md#sources). Only the stored id is written. The session field is omitted when unset and stays local during Route sync.
-- `stats` groups picks by route, target and preview status (a preview version's trial cell is its own row), counting picks made on or after `--since` when given, and reports picks, each verdict count, verdicts recorded, accepted percent (accepted over verdicts recorded), and `median_minutes`: the median time from pick to its latest verdict, rounded to 0.1, null without verdicts. A cell with fewer than 10 verdicts is marked provisional. Rows of a cascade route add `judged` (its picks some judge pick names in `judges`) and `escalated` (its picks some escalation pick names in `escalates`); other rows have both null. JSON rows: `{"route", "target", "preview", "picks", "accepted", "reworked", "redone", "rejected", "verdicts", "accepted_pct", "median_minutes", "provisional", "judged", "escalated"}`; text marks a preview row ` (preview)` after the target.
+- `stats` groups picks by route, target and preview status (a preview version's trial cell is its own row), counting picks made on or after `--since` when given, and reports picks, each verdict count, verdicts recorded, accepted percent (accepted over verdicts recorded), and `median_minutes`: the median time from pick to its latest verdict, rounded to 0.1, null without verdicts. A cell with fewer than 10 verdicts is marked provisional. Rows of a cascade route add `judged` (its picks some judge pick names in `judges`) and `escalated` (its picks some escalation pick names in `escalates`); other rows have both null. JSON rows: `{"route", "target", "preview", "picks", "accepted", "reworked", "redone", "rejected", "refused", "verdicts", "accepted_pct", "median_minutes", "provisional", "judged", "escalated"}`; text marks a preview row ` (preview)` after the target.
 - Stats also read the existing local Monitor store. An explicit session matches by harness and id. Otherwise, a verdict matches only when exactly one session for that harness used the pick’s model and has its first recorded response between the pick and the verdict, inclusive. A missing or ambiguous match contributes no usage. Stats use the whole matched session for each matched pick.
 - Each stats JSON row adds `matched_picks`, `tokens`, `cost_usd` and `cost_per_accepted_usd`. Tokens sum recorded input, cache reads and writes, and output. Cost uses [Monitor’s API-equivalent prices](monitor.md#pricing). Tokens and cost are null without a match. Cost per accepted task divides the cost of all matched picks in the row by its matched `accepted` plus matched `reworked` picks, or is null when neither matched. The verdict counts and accepted percent keep their original meanings. Text adds a usage table when at least one pick matched.
 - `history --unjudged` applies the route and limit to picks without a verdict, newest first. Council and Compare can record the first verdict through [Council merge](council.md#merge) or [Compare run](compare.md#commands).
@@ -392,10 +426,11 @@ Sync destinations and machine settings come from `--config`, `$CEDR_ROUTES`, or 
    "pools": [{"harness": "codex", "family": "", "state": "ready", "summary": "codex w4%", "use": 4.0}],
    "next": [{"route": "review.code", "targets": ["codex/gpt-6.1-sol"], "reason": "primary"}],
    "stale": [{"harness": "codex", "reader": "codex"}],
-   "plans": [{"harness": "claude", "plan": "Claude Max"}]}
+   "plans": [{"harness": "claude", "plan": "Claude Max"}],
+   "grants": [{"harness": "codex", "grants": ["cyber.defense"]}]}
   ```
 
-  `machine` is `m-` and 12 lowercase hex characters, made once and kept in `$XDG_STATE_HOME/cedr/machine-id`; `name` is `[machine] name` or the host name up to its first dot, at most 64 characters. `routes` is the `[sync] routes` mode. `pools` are the rows of `cedr route pools --format json`, absent harnesses included. `next` has one entry per route, sorted by route id: the delegates a `medium` pick would choose now (every eligible member for a council route), or none with the reason the work is kept. `stale` lists the machine check's stale harnesses. `plans` names the subscription each plan harness is signed in with, where a readings source names one in `plans` (the `t3` reader does), sorted by harness. Strings are cut to the app's limits (names and route ids 64 characters, targets 128, summaries 256, reasons 512) and lists to 64 entries (16 targets, 16 stale, 16 plans), so a large local file never gets the snapshot refused. The reply is `{"ok": true}`. The snapshot is the app's view of the machine, not the sync: when it cannot be built or sent, the sync still exits 0 and prints `history synced, but the plan state was not sent: <reason>` as a warning (a background run logs it). With `routes = "org"` and no shared routes pulled there is nothing to report, so none is sent. The snapshot holds no history, briefs, code, paths or credentials, and the app keeps only the latest one per machine.
+  `machine` is `m-` and 12 lowercase hex characters, made once and kept in `$XDG_STATE_HOME/cedr/machine-id`; `name` is `[machine] name` or the host name up to its first dot, at most 64 characters. `routes` is the `[sync] routes` mode. `pools` are the rows of `cedr route pools --format json`, absent harnesses included. `next` has one entry per route, sorted by route id: the delegates a `medium` pick would choose now (every eligible member for a council route), or none with the reason the work is kept. `stale` lists the machine check's stale harnesses. `plans` names the subscription each plan harness is signed in with, where a readings source names one in `plans` (the `t3` reader does), sorted by harness. `grants` lists the harnesses holding at least one grant (see Grants), sorted by harness, at most 16, each with its grants sorted; it is left out when none does, so an app that predates it sees the same body. Strings are cut to the app's limits (names and route ids 64 characters, targets 128, summaries 256, reasons 512) and lists to 64 entries (16 targets, 16 stale, 16 plans), so a large local file never gets the snapshot refused. The reply is `{"ok": true}`. The snapshot is the app's view of the machine, not the sync: when it cannot be built or sent, the sync still exits 0 and prints `history synced, but the plan state was not sent: <reason>` as a warning (a background run logs it). With `routes = "org"` and no shared routes pulled there is nothing to report, so none is sent. The snapshot holds no history, briefs, code, paths or credentials, and the app keeps only the latest one per machine.
 - **Automatic sync**: with `[sync]` set and `auto` not false, recording a pick or verdict and a `cedr route statusline` capture start `cedr route sync --quiet --config <the trusted machine file>` in the background (detached, stdin and stdout closed, not waited for) when the last automatic start on this machine was more than 10 minutes ago (or its time is in the future, after a clock change), kept as the modification time of `$XDG_STATE_HOME/cedr/route-sync-auto`. That time is checked first and touched as soon as a start is due, so a status line render costs one file check until then, and the config is read at most once a window; callers racing past the check are kept apart by the lock. The background run writes its last error, if any, to `$XDG_STATE_HOME/cedr/route-sync.log` (replaced each run, removed after a clean run), and `cedr route sync` prints that error as a warning on its next manual run. Two syncs never overlap: `cedr route sync` takes `$XDG_STATE_HOME/cedr/route-sync.lock` (created exclusively with a random nonce; a lock older than 2 minutes is taken over by renaming it away, so of two syncs taking over one stale lock only one succeeds, and a holder removes the file on exit only while it still holds its own nonce) and, when it is held, exits 0 at once under `--quiet` and 2 with `another sync is running` otherwise. A missing key or org only fails that background run; it never delays or fails the pick.
 - **Using shared routes**: with `[sync] routes = "org"`, a pick reads the pulled file for everything but `[[readings]]`, `[sync]` and `[machine]`, which stay local, and `[orchestrator]`, where the local one wins (see Route tag). Without a pulled file the pick fails with an error naming `cedr route sync`. The rules hash is the org file's.
 - Exit codes: 0 synced, 2 any failure (the message names the step, the HTTP status and the API's error text; never the URL's query or the key).
@@ -410,7 +445,8 @@ Sync destinations and machine settings come from `--config`, `$CEDR_ROUTES`, or 
 | `route_manual` | `target`, `effort?` | The pick JSON |
 | `route_verdict` | `id`, `verdict`, `task?`, `note?`, `session?` | `{"recorded": true}` |
 | `route_pools` | none | Pool rows |
-| `route_list` | none | Routes with tiers, and `judge` and `escalate` (null when unset) |
+| `route_grants` | none | The JSON of `cedr route grants` |
+| `route_list` | none | Routes with tiers (candidates with `requires`), `requires`, and `judge` and `escalate` (null when unset) |
 | `route_show` | `route` | The JSON of `cedr route show` |
 | `route_models` | none | The JSON of `cedr route models` |
 | `route_stats` | `route?`, `since?` | Stats rows |
