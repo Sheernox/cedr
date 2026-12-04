@@ -173,7 +173,7 @@ fn a_dry_run_needs_a_destination_but_no_key_and_saves_nothing() {
 #[test]
 fn limits_include_claude_codes_usage_cache_without_a_status_line() {
     let d = tempfile::tempdir().unwrap();
-    let claude = d.path().join("claude");
+    let claude = d.path().join(".claude");
     std::fs::create_dir_all(&claude).unwrap();
     let now = chrono::Utc::now();
     let cache = serde_json::json!({"oauthAccount": {"accountUuid": "acct-a"}, "cachedUsageUtilization": {
@@ -253,7 +253,7 @@ fn limits_read_t3_code_first_including_antigravity() {
     let d = tempfile::tempdir().unwrap();
     let now = chrono::Utc::now();
     let later = (now + chrono::Duration::hours(3)).to_rfc3339();
-    let claude = d.path().join("claude");
+    let claude = d.path().join(".claude");
     std::fs::create_dir_all(&claude).unwrap();
     let cache = serde_json::json!({"oauthAccount": {"accountUuid": "acct-a"}, "cachedUsageUtilization": {
         "accountUuid": "acct-a", "fetchedAtMs": now.timestamp_millis(), "utilization": {

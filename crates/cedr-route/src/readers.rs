@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
-use crate::config::xdg_dir;
+use crate::config::{Config, ReadingsSource, xdg_dir};
 use crate::readings::MAX_BYTES;
 
 /// Windows at most this long are session windows; longer ones are weekly.
@@ -318,27 +318,56 @@ pub fn from_statusline(input: &Value, harness: &str, now: DateTime<Utc>) -> Opti
     )
 }
 
-/// Claude Code's own config file, where it caches the plan usage its `/usage` view shows. None
-/// without a home directory.
-pub fn claude_config_path() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(dir).join(".claude.json"));
-    }
+/// Claude Code's directory override, when set to a nonempty value.
+pub fn claude_config_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+}
+
+fn claude_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".claude.json"))
+        .map(PathBuf::from)
 }
 
-/// The Claude Code config file whose usage cache each `claude-statusline` source reads, given the
-/// sources' `config_dir`s in order: its own directory's, else the file this process sees when it is
-/// the only source without a directory and no other source's directory holds that file. A cache
-/// names no harness, so a source left without one reads its status line captures only.
+// A symlink to the same account's directory should still count as that directory.
+fn resolved(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Whether a directory override still refers to Claude Code's default account directory.
+pub fn is_default_claude_dir(dir: &Path) -> bool {
+    claude_home().is_some_and(|h| resolved(dir) == resolved(&h.join(".claude")))
+}
+
+/// Status line captures for an alternate directory follow the first machine source that names it.
+pub fn claude_harness_for_dir<'a>(config: &'a Config, dir: &Path) -> Option<&'a str> {
+    let dir = resolved(dir);
+    config.readings.iter().find_map(|source| match source {
+        ReadingsSource::ClaudeStatusline {
+            harness,
+            config_dir: Some(other),
+        } if resolved(other) == dir => Some(harness.as_str()),
+        _ => None,
+    })
+}
+
+/// The process's usage cache, only when it uses Claude Code's default account directory.
+pub fn claude_default_cache() -> Option<PathBuf> {
+    match claude_config_dir() {
+        Some(dir) if is_default_claude_dir(&dir) => Some(dir.join(".claude.json")),
+        Some(_) => None,
+        None => claude_home().map(|h| h.join(".claude.json")),
+    }
+}
+
+/// Assigns cache files in source order. An unqualified source can use the default account cache
+/// only if it is the sole unqualified source and no other source claims the file.
 pub fn claude_cache_files(dirs: &[Option<&Path>]) -> Vec<Option<PathBuf>> {
-    // Compared resolved, so a link to the process's directory still counts as that directory.
-    let resolved = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let own: Vec<PathBuf> = dirs.iter().flatten().map(|d| resolved(d)).collect();
-    let process = claude_config_path()
+    let process = claude_default_cache()
         .filter(|p| !p.parent().is_some_and(|d| own.contains(&resolved(d))))
         .filter(|_| dirs.iter().filter(|d| d.is_none()).count() == 1);
     dirs.iter()

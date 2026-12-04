@@ -418,6 +418,19 @@ fn doctor_says_why_claude_has_no_reading_and_when_no_orchestrator_is_set() {
         message.starts_with("claude: no status line; readings come from Claude Code's usage cache; work: Claude has no plan reading"),
         "{message}"
     );
+    let settings = work.join("settings.json");
+    fs::write(
+        &settings,
+        r#"{"statusLine":{"command":"cedr route statusline"}}"#,
+    )
+    .unwrap();
+    let (state, message) = check("route.statusline");
+    assert_eq!(state, "ok");
+    assert!(
+        message.ends_with("work: status line configured"),
+        "{message}"
+    );
+    fs::remove_file(settings).unwrap();
     fs::copy(home.path().join(".claude.json"), work.join(".claude.json")).unwrap();
     assert_eq!(check("route.statusline").0, "ok");
     fs::write(

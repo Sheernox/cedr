@@ -251,9 +251,9 @@ pub enum RouteCommand {
     Import { path: PathBuf },
     /// Claude Code status line: capture plan usage for the claude-statusline reader
     Statusline {
-        /// The harness the capture is for
-        #[arg(long, default_value = "claude")]
-        harness: String,
+        /// The harness to capture for (default: inferred from CLAUDE_CONFIG_DIR)
+        #[arg(long)]
+        harness: Option<String>,
         /// Your own status line command, run with the same input; its output is printed instead
         #[arg(last = true)]
         command: Vec<String>,
@@ -1074,8 +1074,11 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         RouteCommand::Statusline { harness, command } => {
-            let code = statusline(&harness, &command);
-            auto_sync(config);
+            let harness = harness.or_else(|| statusline_default_harness(config));
+            let code = statusline(harness.as_deref(), &command);
+            if harness.is_some() {
+                auto_sync(config);
+            }
             Ok(code)
         }
         RouteCommand::Sync {
@@ -1113,19 +1116,31 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
     }
 }
 
+/// An alternate account needs a machine source to attribute its capture.
+fn statusline_default_harness(config: Option<&Path>) -> Option<String> {
+    let Some(dir) = readers::claude_config_dir().filter(|d| !readers::is_default_claude_dir(d))
+    else {
+        return Some("claude".into());
+    };
+    let path = cedr_route::config::machine_path(config).ok()?;
+    let local = cedr_route::config::load_local(&path)
+        .inspect_err(|e| eprintln!("cedr: cannot match the Claude account to machine routes ({e})"))
+        .ok()?;
+    readers::claude_harness_for_dir(&local, &dir).map(str::to_owned)
+}
+
 /// Captures Claude Code's status line input for the `claude-statusline` reader. A status line must
 /// never fail or go blank, so problems are reported on stderr and the line is still printed.
-fn statusline(harness: &str, command: &[String]) -> ExitCode {
+fn statusline(capture: Option<&str>, command: &[String]) -> ExitCode {
+    let harness = capture.unwrap_or("claude");
     let input = read_limited(std::io::stdin().lock(), MAX_BYTES).unwrap_or_default();
     let doc = serde_json::from_slice::<Value>(&input)
         .ok()
         .and_then(|v| readers::from_statusline(&v, harness, Utc::now()));
-    if let Some(d) = &doc
-        && let Err(e) = readers::save_capture(&readers::statusline_path(harness), d)
-    {
-        eprintln!("cedr: cannot save the {harness} reading ({e})");
-    }
-    if let Some(d) = &doc {
+    if let (Some(harness), Some(d)) = (capture, &doc) {
+        if let Err(e) = readers::save_capture(&readers::statusline_path(harness), d) {
+            eprintln!("cedr: cannot save the {harness} reading ({e})");
+        }
         let result = cedr_monitor::store::Store::open(&cedr_monitor::store::path())
             .and_then(|db| db.readings(d));
         if let Err(e) = result {

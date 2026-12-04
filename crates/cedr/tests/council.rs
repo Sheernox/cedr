@@ -441,9 +441,8 @@ fn the_status_line_captures_rate_limits_and_can_wrap_another_command() {
         "five_hour": {"used_percentage": 23.5, "resets_at": 4102444800i64},
         "seven_day": {"used_percentage": 41.2, "resets_at": 4102444800i64}}})
     .to_string();
-    let run = |args: &[&str]| {
-        let mut child = s
-            .command(args)
+    let run = |mut command: std::process::Command| {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -456,32 +455,79 @@ fn the_status_line_captures_rate_limits_and_can_wrap_another_command() {
             .unwrap();
         child.wait_with_output().unwrap()
     };
-    let own = run(&["route", "statusline"]);
+    let own = run(s.command(&["route", "statusline"]));
     assert_eq!(stdout(&own), "claude s24% w41%\n");
     let saved: Value = serde_json::from_slice(
         &std::fs::read(s.dir.path().join("state/cedr/readings/claude.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(saved["harnesses"][0]["windows"][1]["id"], "seven_day");
-    let failing = run(&[
+    let failing = run(s.command(&[
         "route",
         "statusline",
         "--",
         "sh",
         "-c",
         "cat >/dev/null; exit 1",
-    ]);
+    ]));
     assert_eq!(
         stdout(&failing),
         "claude s24% w41%\n",
         "a failing command falls back to Cedr's line"
     );
-    let wrapped = run(&["route", "statusline", "--", "sh", "-c", "wc -c | tr -d ' '"]);
+    let wrapped = run(s.command(&["route", "statusline", "--", "sh", "-c", "wc -c | tr -d ' '"]));
     assert_eq!(
         stdout(&wrapped).trim(),
         input.len().to_string(),
         "the wrapped command gets the same input"
     );
+
+    let work = s.dir.path().join("claude-work");
+    std::fs::create_dir(&work).unwrap();
+    let routes = s.dir.path().join("config/cedr/routes.toml");
+    std::fs::create_dir_all(routes.parent().unwrap()).unwrap();
+    std::fs::write(
+        &routes,
+        format!(
+            "version = 1\n[harnesses.work]\n[[readings]]\nkind = \"claude-statusline\"\nharness = \"work\"\nconfig_dir = {:?}\n",
+            work.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    let work = {
+        let link = s.dir.path().join("claude-link");
+        std::os::unix::fs::symlink(&work, &link).unwrap();
+        link
+    };
+    let reading_dir = s.dir.path().join("state/cedr/readings");
+    let default_reading = reading_dir.join("claude.json");
+    std::fs::remove_file(&default_reading).unwrap();
+    let mut account = s.command(&["route", "statusline"]);
+    account.env("CLAUDE_CONFIG_DIR", &work);
+    let out = run(account);
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), "work s24% w41%\n");
+    assert!(reading_dir.join("work.json").is_file());
+    assert!(!default_reading.exists());
+
+    let state = s.dir.path().join("unlisted-state");
+    let mut unlisted = s.command(&["route", "statusline"]);
+    unlisted
+        .env("CLAUDE_CONFIG_DIR", s.dir.path().join("claude-unlisted"))
+        .env("XDG_STATE_HOME", &state);
+    let out = run(unlisted);
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), "claude s24% w41%\n");
+    assert!(!state.join("cedr/readings").exists());
+    assert!(!state.join("cedr/monitor.sqlite").exists());
+
+    let mut explicit = s.command(&["route", "statusline", "--harness", "claude"]);
+    explicit.env("CLAUDE_CONFIG_DIR", &work);
+    let out = run(explicit);
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), "claude s24% w41%\n");
+    assert!(default_reading.is_file());
 }
 
 #[test]

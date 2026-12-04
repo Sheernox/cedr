@@ -1126,21 +1126,24 @@ fn claude_readings(routes: Option<&config::Loaded>, home: &Path) -> (&'static st
         let defined = cfg.is_some_and(|c| c.harnesses.contains_key(h.as_str()))
             && !absent.as_ref().is_some_and(|a| a.contains_key(h.as_str()));
         let present = defined || (h == "claude" && installed("claude"));
-        // Claude Code reads its settings from CLAUDE_CONFIG_DIR when set, and a source's account
-        // from its own config_dir.
-        let settings = match dir {
-            Some(dir) => dir.join("settings.json"),
-            None => match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
-                Some(dir) => PathBuf::from(dir).join("settings.json"),
-                None => home.join(".claude/settings.json"),
-            },
-        };
-        let statusline = std::fs::read(settings)
+        let settings_dir = dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| home.join(".claude"));
+        let statusline = std::fs::read(settings_dir.join("settings.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .is_some_and(|v| {
                 v["statusLine"]["command"].as_str().is_some_and(|s| {
-                    s.contains("cedr route statusline") && statusline_harness(s) == h
+                    s.contains("cedr route statusline")
+                        && statusline_harness(s).or_else(|| {
+                            if cedr_route::readers::is_default_claude_dir(&settings_dir) {
+                                Some("claude")
+                            } else {
+                                cfg.and_then(|c| {
+                                    cedr_route::readers::claude_harness_for_dir(c, &settings_dir)
+                                })
+                            }
+                        }) == Some(h.as_str())
                 })
             });
         // T3 Code's own reading of Claude comes first when the routes read it.
@@ -1164,11 +1167,11 @@ fn claude_readings(routes: Option<&config::Loaded>, home: &Path) -> (&'static st
             });
         // Claude Code run through its SDK (T3 Code and other orchestrators) renders no status
         // line, so its own usage cache is the reading there. The file Route would read, else the
-        // one this process sees, to say why it is not read.
+        // default account file when this process uses it, to say why it is not read.
         let assigned = source.and_then(|i| files[i].clone());
         let file = assigned.clone().or_else(|| {
             dir.is_none()
-                .then(cedr_route::readers::claude_config_path)
+                .then(cedr_route::readers::claude_default_cache)
                 .flatten()
         });
         let cache = match file {
@@ -1229,18 +1232,21 @@ fn claude_readings(routes: Option<&config::Loaded>, home: &Path) -> (&'static st
     (state, message)
 }
 
-/// The harness a status line command captures for: its `--harness` value, default `claude`.
-fn statusline_harness(command: &str) -> &str {
+/// The command's explicit harness, before any arguments to the wrapped command.
+fn statusline_harness(command: &str) -> Option<&str> {
     let mut words = command.split_whitespace();
     while let Some(w) = words.next() {
+        if w == "--" {
+            break;
+        }
         if w == "--harness" {
-            return words.next().unwrap_or("");
+            return Some(words.next().unwrap_or(""));
         }
         if let Some(h) = w.strip_prefix("--harness=") {
-            return h;
+            return Some(h);
         }
     }
-    "claude"
+    None
 }
 
 #[cfg(test)]
@@ -1248,11 +1254,15 @@ mod statusline_tests {
     #[test]
     fn a_status_line_captures_for_its_exact_harness() {
         use super::statusline_harness as h;
-        assert_eq!(h("cedr route statusline"), "claude");
+        assert_eq!(h("cedr route statusline"), None);
+        assert_eq!(h("cedr route statusline -- other --harness work"), None);
         assert_eq!(
             h("cedr route statusline --harness claude_work"),
-            "claude_work"
+            Some("claude_work")
         );
-        assert_eq!(h("cedr route statusline --harness=work -- other"), "work");
+        assert_eq!(
+            h("cedr route statusline --harness=work -- other"),
+            Some("work")
+        );
     }
 }

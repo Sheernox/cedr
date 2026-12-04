@@ -43,12 +43,12 @@ candidates = [
 
 A spare stays out unless a regular member cannot take this review. A vacancy is a regular member that takes this size but is avoided, ungranted, unresolved, or whose plan state does not take this size (including absent, not installed, conserve for this size, out). A member whose `sizes` leave out this size is not a vacancy: it chose not to review.
 - `spares = "all"`: one spare per vacancy. `spares = "quorum"`: only enough to bring eligible members up to the quorum.
-- Order: as listed, preferring a harness (vendor) not already among the delegates. A spare must itself take this size and state; otherwise try the next. Pair each spare with a vacancy in vacancy order.
+- Order: as listed, preferring a vendor not already among the delegates. A spare must itself take this size and state; otherwise try the next. Pair each spare with a vacancy in vacancy order.
 - JSON: each delegate gains `"spare_for": "<harness>/<family or model of the vacant member>"` when it is a spare (omit otherwise). The plan gains `"fixes"`, `"advisory"`, `"rounds"` (number, or null for unlimited) and `"strict"` (bool).
 - When the route is strict, text and t3 output end with `strict: ask each member to end its reply with the line "End of review."`.
 - Text and t3 output: a line `  spare for <member>` after a spare's delegate line.
 - `--member <harness>/<model>` (repeatable; MCP `members?`): plan exactly these. A member in the candidates keeps its effort; otherwise no effort. An unknown harness is a usage error (exit 2). One that is unavailable goes in `skipped` and is never replaced: no spares run with `--member`. Same exit codes and quorum as a normal plan.
-- Warning (in the plan's `warnings`, never an error, exit code unchanged): when one vendor alone could reach the quorum among the delegates. A vendor is the harness id with any `-api` suffix removed. Text: `quorum <n> can be reached by <vendor> alone; different vendors miss different things`.
+- Warning (in the plan's `warnings`, never an error, exit code unchanged): when one vendor alone could reach the quorum among the delegates. Council uses the harness's `account` group as its vendor when set. Otherwise it uses the harness id with any `-api` suffix removed. Text: `quorum <n> can be reached by <vendor> alone; different vendors miss different things`.
 
 ## Run
 

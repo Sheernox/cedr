@@ -103,10 +103,8 @@ fn t3_instances(routes: Option<&cedr_route::config::Config>) -> Vec<(String, Str
     out
 }
 
-/// The Claude plans to read without T3 Code, as (harness, Claude Code config file whose usage
-/// cache it reads, if any): the routes' `claude-statusline` sources, plus `claude` with the config
-/// this process sees while no source names `claude` and every source has its own `config_dir`,
-/// so the default plan Monitor always read stays read beside other accounts.
+/// Pairs Claude harnesses with their usage cache files for the fallback to T3 Code readings.
+/// Include the default `claude` plan beside explicit accounts even if no source names it.
 fn claude_plans(routes: Option<&cedr_route::config::Config>) -> Vec<(String, Option<PathBuf>)> {
     let mut sources: Vec<(String, Option<&std::path::Path>)> = routes
         .into_iter()

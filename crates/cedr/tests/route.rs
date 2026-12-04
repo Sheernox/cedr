@@ -1001,7 +1001,7 @@ fn claude_reads_claude_codes_usage_cache_without_a_status_line() {
     std::fs::write(captures.join("claude.json"), "{cut").unwrap();
     let now = chrono::Utc::now();
     let later = (now + chrono::Duration::hours(3)).to_rfc3339();
-    let claude = s.dir.path().join("claude");
+    let claude = s.dir.path().join(".claude");
     std::fs::create_dir_all(&claude).unwrap();
     let cache = json!({"oauthAccount": {"accountUuid": "acct-a"}, "cachedUsageUtilization": {
         "accountUuid": "acct-a", "fetchedAtMs": now.timestamp_millis(), "utilization": {
@@ -1103,7 +1103,7 @@ fn t3_code_readings_come_first_and_the_claude_reader_fills_in_when_they_are_stal
         t3(now - chrono::Duration::hours(1)),
     )
     .unwrap();
-    let claude = s.dir.path().join("claude");
+    let claude = s.dir.path().join(".claude");
     std::fs::create_dir_all(&claude).unwrap();
     let cache = json!({"oauthAccount": {"accountUuid": "acct-a"}, "cachedUsageUtilization": {
         "accountUuid": "acct-a", "fetchedAtMs": now.timestamp_millis(), "utilization": {
@@ -1122,7 +1122,7 @@ fn several_claude_harnesses_never_share_one_usage_cache() {
         "version = 1\n[harnesses.claude]\n[harnesses.work]\n[[readings]]\nkind = \"claude-statusline\"\n[[readings]]\nkind = \"claude-statusline\"\nharness = \"work\"\n",
     );
     let now = chrono::Utc::now();
-    let claude = s.dir.path().join("claude");
+    let claude = s.dir.path().join(".claude");
     std::fs::create_dir_all(&claude).unwrap();
     let cache = json!({"oauthAccount": {"accountUuid": "acct-a"}, "cachedUsageUtilization": {
         "accountUuid": "acct-a", "fetchedAtMs": now.timestamp_millis(), "utilization": {
@@ -1152,6 +1152,21 @@ fn several_claude_harnesses_never_share_one_usage_cache() {
     let out = stdout(&s.cedr(&["route", "pools", "--config", &cfg]));
     assert!(
         out.contains("claude s39%") && out.contains("work s7%"),
+        "{out}"
+    );
+    // The process can run inside an unlisted Claude account with its own valid cache.
+    let unlisted = s.dir.path().join("claude-unlisted");
+    std::fs::create_dir(&unlisted).unwrap();
+    std::fs::copy(work.join(".claude.json"), unlisted.join(".claude.json")).unwrap();
+    let output = s
+        .command(&["route", "pools", "--config", &cfg])
+        .env("CLAUDE_CONFIG_DIR", &unlisted)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let out = stdout(&output);
+    assert!(
+        out.contains("claude no reading") && out.contains("work s7%"),
         "{out}"
     );
     // A cache another account left behind there is still no reading.
@@ -1192,7 +1207,7 @@ fn the_newer_of_the_status_line_capture_and_the_usage_cache_wins() {
     let later = (now + chrono::Duration::hours(3)).to_rfc3339();
     let earlier = now - chrono::Duration::minutes(5);
     let captures = s.dir.path().join("state/cedr/readings");
-    let claude = s.dir.path().join("claude");
+    let claude = s.dir.path().join(".claude");
     std::fs::create_dir_all(&captures).unwrap();
     std::fs::create_dir_all(&claude).unwrap();
     let write = |capture_at: chrono::DateTime<chrono::Utc>,
@@ -1386,7 +1401,7 @@ fn pools_list_a_scoped_limit_for_any_version_a_family_target_may_pick() {
     );
     let now = chrono::Utc::now();
     let later = (now + chrono::Duration::hours(3)).to_rfc3339();
-    let claude = s.dir.path().join("claude");
+    let claude = s.dir.path().join(".claude");
     std::fs::create_dir_all(&claude).unwrap();
     let cache = json!({"oauthAccount": {"accountUuid": "acct-a"}, "cachedUsageUtilization": {
         "accountUuid": "acct-a", "fetchedAtMs": now.timestamp_millis(), "utilization": {

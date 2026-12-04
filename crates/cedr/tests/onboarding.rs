@@ -319,7 +319,7 @@ fn status_collects_local_usage_and_finds_pending_picks_and_repo_state() {
     std::fs::write(root.join(".cedr/guard.lock"), "version = 1\n").unwrap();
 
     let now = Utc::now();
-    std::fs::create_dir_all(root.join("claude/projects/demo")).unwrap();
+    std::fs::create_dir_all(root.join(".claude/projects/demo")).unwrap();
     let response = |id: &str, at: chrono::DateTime<Utc>| {
         json!({
             "type": "assistant", "timestamp": at.to_rfc3339(), "sessionId": "session",
@@ -330,7 +330,7 @@ fn status_collects_local_usage_and_finds_pending_picks_and_repo_state() {
         })
     };
     std::fs::write(
-        root.join("claude/projects/demo/log.jsonl"),
+        root.join(".claude/projects/demo/log.jsonl"),
         format!(
             "{}\n{}\n",
             response("today", now),

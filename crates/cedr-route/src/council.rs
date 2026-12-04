@@ -905,7 +905,7 @@ pub fn plan_members(
     let mut vendors = BTreeMap::new();
     for d in &pick.delegates {
         *vendors
-            .entry(crate::pick::vendor(&d.harness))
+            .entry(crate::pick::vendor(ctx.config, &d.harness))
             .or_insert(0usize) += 1;
     }
     for (vendor, count) in vendors {

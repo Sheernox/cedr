@@ -116,8 +116,13 @@ pub struct Context<'a> {
     pub accounts: Option<&'a Inputs>,
 }
 
-pub fn vendor(harness: &str) -> &str {
-    harness.strip_suffix("-api").unwrap_or(harness)
+/// Vendor identity for Council diversity. Plan aliases can explicitly name their vendor group.
+pub fn vendor<'a>(config: &'a Config, harness: &'a str) -> &'a str {
+    config
+        .harnesses
+        .get(harness)
+        .and_then(|h| h.account.as_deref())
+        .unwrap_or_else(|| harness.strip_suffix("-api").unwrap_or(harness))
 }
 
 /// A fresh pick id: `p-` and 12 lowercase hex characters.
@@ -690,10 +695,11 @@ impl Context<'_> {
                     .iter()
                     .position(|c| {
                         let h = c.target.split_once('/').expect("validated").0;
+                        let spare_vendor = vendor(self.config, h);
                         !result
                             .delegates
                             .iter()
-                            .any(|d| vendor(&d.harness) == vendor(h))
+                            .any(|d| vendor(self.config, &d.harness) == spare_vendor)
                     })
                     .unwrap_or(0);
                 let c = spares.remove(index);
@@ -1864,13 +1870,18 @@ candidates = [{ target = "a/sol" }]
             == "quorum 2 can be reached by codex alone; different vendors miss different things"));
     }
     #[test]
-    fn api_and_plan_members_share_a_vendor_and_spares_pair_in_vacancy_order() {
+    fn api_and_account_members_share_a_vendor_and_spares_pair_in_vacancy_order() {
         let (mut c, r) = setup(10.0, 20.0, true);
         c.harnesses
             .insert("codex-api".into(), c.harnesses["codex"].clone());
         let mut r = r;
         r.models
             .insert("codex-api".into(), r.models["codex"].clone());
+        let mut work = c.harnesses["codex"].clone();
+        work.account = Some("codex".into());
+        c.harnesses.insert("codex-work".into(), work);
+        r.models
+            .insert("codex-work".into(), r.models["codex"].clone());
         let route = c.routes.get_mut("council").unwrap();
         let mut spare = route.candidates[0].clone();
         spare.spare = true;
@@ -1881,6 +1892,14 @@ candidates = [{ target = "a/sol" }]
         assert_eq!(p.delegates.len(), 2);
         assert_eq!(p.delegates[0].spare_for.as_deref(), Some("codex/sol"));
         assert_eq!(p.delegates[1].spare_for.as_deref(), Some("claude/opus"));
+        let route = c.routes.get_mut("council").unwrap();
+        let mut work = route.candidates[0].clone();
+        work.spare = true;
+        work.target = "codex-work/sol".into();
+        route.candidates.insert(2, work);
+        let p = pick(&c, &r, "council", Size::Medium, &["claude"]);
+        assert_eq!(p.delegates[1].harness, "antigravity");
+
         let ctx = Context {
             config: &c,
             rules: "x",
@@ -1889,19 +1908,22 @@ candidates = [{ target = "a/sol" }]
             warnings: &[],
             accounts: None,
         };
-        let plan = crate::council::plan_members(
-            &ctx,
-            "council",
-            Size::Medium,
-            &[],
-            &["codex/sol".into(), "codex-api/sol".into()],
-        )
-        .unwrap();
-        assert!(
-            plan.pick
-                .warnings
-                .iter()
-                .any(|w| w.contains("quorum 2 can be reached by codex alone"))
-        );
+        for second in ["codex-api/sol", "codex-work/sol"] {
+            let plan = crate::council::plan_members(
+                &ctx,
+                "council",
+                Size::Medium,
+                &[],
+                &["codex/sol".into(), second.into()],
+            )
+            .unwrap();
+            assert!(
+                plan.pick
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("quorum 2 can be reached by codex alone")),
+                "{second}"
+            );
+        }
     }
 }
