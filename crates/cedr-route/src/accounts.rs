@@ -258,7 +258,7 @@ pub fn uncool(state: &Path, harness: &str, now: DateTime<Utc>) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Strategy;
+    use crate::config::{Grant, Strategy};
     use crate::history;
     use crate::pick::{Context, Size};
     use crate::readings::Readings;
@@ -658,6 +658,41 @@ candidates = [
         assert_eq!(chosen(&p).0, "claude-c");
         let p = pick([10.0, 10.0, 10.0, 0.0], Size::Medium, "s3", t + minutes(1));
         assert_eq!(chosen(&p), ("claude-c", "balanced:10% (affinity)"));
+    }
+
+    /// Work that needs a grant goes only to accounts holding it: the grant check runs before a
+    /// group is narrowed, so neither the strategy nor a session binding can choose an account
+    /// without the access.
+    #[test]
+    fn gated_work_never_reaches_an_ungranted_account() {
+        let mut c = config(
+            "[accounts]\naffinity = \"30m\"\nstrategy = \"fill-first\"\n[machine]\ngrants = { \"claude-c\" = [\"cyber.defense\"] }",
+            "priority = 0",
+            "priority = 5",
+            "priority = 1",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (log, state) = (dir.path().join("h.jsonl"), dir.path().join("accounts.json"));
+        let r = readings(&c, [10.0; 4]);
+
+        // Ungated, fill-first takes the top priority and the session binds to it.
+        let p = pick_with(&c, &r, None, "r", Size::Medium, Some("s"));
+        assert_eq!(chosen(&p).0, "claude-b");
+        settle(&c, &state, &p, &[], Some("s"), now()).unwrap();
+
+        for candidate in &mut c.routes.get_mut("r").unwrap().candidates {
+            candidate.requires = Some(vec![Grant::Defense]);
+        }
+        let inputs = Inputs::load(&c, &log, &state, now()).unwrap();
+        assert_eq!(inputs.bound("s", "claude", now()), Some("claude-b"));
+        let p = pick_with(&c, &r, Some(&inputs), "r", Size::Medium, Some("s"));
+        assert_eq!(
+            chosen(&p),
+            (
+                "claude-c",
+                "fallback:claude=ungranted:cyber.defense,claude-b=ungranted:cyber.defense"
+            )
+        );
     }
 
     #[test]

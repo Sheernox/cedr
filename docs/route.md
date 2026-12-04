@@ -309,7 +309,7 @@ Several plans of one vendor are separate harnesses, and a tier already balances 
 | `round-robin` | The ready account picked least recently in this machine's history, one never picked first |
 | `weighted` | The ready account with the fewest picks per `weight` over the last 24 hours of this machine's history; a tie goes to the better ranked |
 
-When no account in the group is ready, every strategy keeps the best ranked. Each strategy applies to a group with two or more eligible harnesses; a narrowing that chose among them appends ` (<strategy> <group>)` to the reason, such as `balanced:12% (fill-first claude)`. The group's `[accounts.groups.<group>] strategy` wins over `[accounts] strategy`. Pick history counts every recorded pick of the harness, whatever its route.
+Grants are checked first: a group narrows only among accounts that hold every grant the work requires, so neither a strategy nor a session binding sends gated work to an account without the access. When no account in the group is ready, every strategy keeps the best ranked. Each strategy applies to a group with two or more eligible harnesses; a narrowing that chose among them appends ` (<strategy> <group>)` to the reason, such as `balanced:12% (fill-first claude)`. The group's `[accounts.groups.<group>] strategy` wins over `[accounts] strategy`. Pick history counts every recorded pick of the harness, whatever its route.
 
 **Cooldown.** With `cooldown` set, each harness a pick names in `avoid` rests until now plus `cooldown`. Later picks skip it as `<harness>=cooling`, and `cedr route pools` shows `(cooling until <time>)` (JSON: `cooling_until`, written only while resting). `cedr route uncool <harness>` ends a rest early. A pick recorded with `--no-record` sets no rest.
 
