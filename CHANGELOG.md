@@ -2,6 +2,28 @@
 
 Every release of the `cedr` CLI, newest first. The GitHub release notes for a version are its entry here. The design contracts are [docs/route.md](docs/route.md) (Route and the MCP server), [docs/council.md](docs/council.md) (Council), [docs/design.md](docs/design.md) (Guard), [docs/sync.md](docs/sync.md) (Sync), [docs/monitor.md](docs/monitor.md) (Monitor), [docs/compare.md](docs/compare.md) (Compare), [docs/bench.md](docs/bench.md) (Bench), [docs/doctor.md](docs/doctor.md), [docs/update.md](docs/update.md) and [docs/telemetry.md](docs/telemetry.md); the user guides are at [cedr.dev/docs](https://cedr.dev/docs).
 
+## v0.19.1 (2026-12-04)
+
+<img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.19.1.png" alt="cedr v0.19.1: steady rests" width="770">
+
+**v0.19.1** · 2 changes from 1 contributor
+
+### Highlights
+**A council plan rests the accounts it avoids.** With `[accounts] cooldown` set, `cedr council plan --avoid <harness>` and MCP `council_plan` now rest that harness as a route pick does, so the next pick skips it as `cooling`. `--no-record` still sets no rest.
+
+### Fixes
+- **MCP picks:** `route_pick` sets a rest or a session binding only once the pick is valid and recorded, so a refused `judges` or `escalates` link changes no account state. A stopped pick still rests the harnesses it avoided.
+
+<details>
+<summary>Full changelog</summary>
+
+#### What's Changed
+* fix(route): rest accounts a council plan avoids and settle mcp picks only once recorded
+* chore(release): rest accounts a council plan avoids in cedr 0.19.1
+
+**Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.19.0...v0.19.1
+</details>
+
 ## v0.19.0 (2026-12-04)
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.19.0.png" alt="cedr v0.19.0: account choice" width="770">
