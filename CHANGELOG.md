@@ -6,12 +6,12 @@ Every release of the `cedr` CLI, newest first. The GitHub release notes for a ve
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.19.0.png" alt="cedr v0.19.0: account choice" width="770">
 
-**v0.19.0** · 3 changes from 1 contributor
+**v0.19.0** · 4 changes from 1 contributor
 
 ### Highlights
 **Choose how Route shares work between a vendor's accounts.** Plans of one vendor that set `account` to the same group are narrowed to one before the tier is ranked, by the group's strategy under `[accounts]`: `balanced` (the default, every account competes on use as before), `fill-first` (the ready account with the highest `priority`), `round-robin` (the ready account picked least recently on this machine) or `weighted` (the fewest picks per `weight` over the last day). `[accounts.groups.<group>] strategy` sets one group's strategy. Cedr only chooses: each official client runs the work on its own account. See [docs/route.md](docs/route.md), Accounts.
 
-**A plan that hit its limit rests, and a session stays on its account.** With `[accounts] cooldown`, a harness a pick passes in `avoid` sits out as `cooling` until its rest ends, shown in `cedr route pools`; `cedr route uncool <harness>` ends it early. With `[accounts] affinity`, picks that pass the same `--session-key` (MCP `session`) keep the account the first one chose. Rests and bindings stay on the machine and never sync.
+**A plan that hit its limit rests, and a session stays on its account.** With `[accounts] cooldown`, a harness a pick passes in `avoid` sits out as `cooling` until its rest ends, shown in `cedr route pools`; `cedr route uncool <harness>` (MCP `route_uncool`) ends it early. With `[accounts] affinity`, picks that pass the same `--session-key` (MCP `session`) keep the account the first one chose. Rests and bindings stay on the machine and never sync.
 
 ### Features
 - **Pause and exclude:** `enabled = false` on a harness skips it as `paused`, and `exclude_models` keeps families or ids off it, skipped as `excluded`. Both apply to councils too.
@@ -25,6 +25,7 @@ Every release of the `cedr` CLI, newest first. The GitHub release notes for a ve
 * feat(route): choose between a vendor's accounts by strategy, cooldown and affinity
 * test(route): keep gated work off ungranted accounts under any strategy
 * chore(release): choose between a vendor's accounts in cedr 0.19.0
+* fix(route): end a rest over mcp and take turns within one second
 
 **Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.18.0...v0.19.0
 </details>

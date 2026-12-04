@@ -519,6 +519,7 @@ fn mcp_serves_picks_and_returns_errors_as_tool_errors() {
         "route_pools",
         "route_list",
         "route_grants",
+        "route_uncool",
         "council_skill",
         "route_show",
         "route_models",

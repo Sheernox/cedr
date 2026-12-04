@@ -172,6 +172,13 @@ pub struct VerdictArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+pub struct UncoolArgs {
+    /// A harness defined in the routes
+    harness: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 pub struct ShowArgs {
     route: String,
 }
@@ -614,6 +621,18 @@ impl RouteServer {
             )?;
             crate::route::auto_sync(me.config.as_deref());
             Ok(serde_json::json!({"recorded": true}))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "End a harness's rest after a pick passed it in avoid, once the limit or capacity failure has cleared."
+    )]
+    async fn route_uncool(&self, Parameters(a): Parameters<UncoolArgs>) -> CallToolResult {
+        let me = self.clone();
+        blocking(move || {
+            let was = crate::route::uncool(me.config.as_deref(), &a.harness)?;
+            Ok(serde_json::json!({"harness": a.harness, "was_resting": was}))
         })
         .await
     }

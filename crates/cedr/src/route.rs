@@ -509,6 +509,25 @@ pub(crate) fn settle_accounts(
     )
 }
 
+/// Ends a harness's rest early (docs/route.md, Accounts); shared so the CLI and MCP refuse the same
+/// unknown harness. Returns whether it was resting.
+pub(crate) fn uncool(config: Option<&Path>, harness: &str) -> Result<bool> {
+    let loaded = Session::config_only(config, &cwd()?)?;
+    if !loaded.config.harnesses.contains_key(harness) {
+        return Err(Error::Usage(format!(
+            "unknown harness {harness:?}; harnesses: {}",
+            loaded
+                .config
+                .harnesses
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    cedr_route::accounts::uncool(&cedr_route::accounts::state_path(), harness, Utc::now())
+}
+
 /// CLI and MCP share normalization so neither can write a native session id to history.
 pub(crate) fn record_verdict(
     id: &str,
@@ -728,24 +747,7 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
             Ok(print_pick(&p, format))
         }
         RouteCommand::Uncool { harness } => {
-            let loaded = Session::config_only(config, &cwd()?)?;
-            if !loaded.config.harnesses.contains_key(&harness) {
-                return Err(Error::Usage(format!(
-                    "unknown harness {harness:?}; harnesses: {}",
-                    loaded
-                        .config
-                        .harnesses
-                        .keys()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )));
-            }
-            let was = cedr_route::accounts::uncool(
-                &cedr_route::accounts::state_path(),
-                &harness,
-                Utc::now(),
-            )?;
+            let was = uncool(config, &harness)?;
             println!(
                 "{harness}: {}",
                 if was { "rest ended" } else { "not resting" }

@@ -164,12 +164,15 @@ impl Inputs {
         (*until > now).then_some(harness.as_str())
     }
 
-    /// The last time the harness was picked on this machine.
-    pub fn last_pick(&self, harness: &str) -> Option<DateTime<Utc>> {
+    /// When the harness was last picked on this machine, with its place in the history as the
+    /// tie-break: history keeps whole seconds, and picks made within one second must still take
+    /// turns.
+    pub fn last_pick(&self, harness: &str) -> Option<(DateTime<Utc>, usize)> {
         self.picks
             .iter()
-            .filter(|(_, h)| h == harness)
-            .map(|(at, _)| *at)
+            .enumerate()
+            .filter(|(_, (_, h))| h == harness)
+            .map(|(i, (at, _))| (*at, i))
             .max()
     }
 
@@ -434,6 +437,22 @@ candidates = [
         ]);
         let p = pick_with(&c, &r, Some(&all), "r", Size::Medium, None);
         assert_eq!(chosen(&p).0, "claude-c");
+    }
+
+    #[test]
+    fn round_robin_takes_turns_within_one_second() {
+        let c = config("[accounts]\nstrategy = \"round-robin\"", "", "", "");
+        let r = readings(&c, [10.0, 10.0, 10.0, 0.0]);
+        // Every account was picked in the same second; the history's order says claude-b went first.
+        let same = now() - minutes(1);
+        let inputs = Inputs {
+            picks: ["claude-b", "claude", "claude-c"]
+                .map(|h| (same, h.to_string()))
+                .to_vec(),
+            ..Inputs::default()
+        };
+        let p = pick_with(&c, &r, Some(&inputs), "r", Size::Medium, None);
+        assert_eq!(chosen(&p).0, "claude-b");
     }
 
     #[test]
