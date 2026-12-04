@@ -392,6 +392,10 @@ pub fn run(command: CouncilCommand, config: &route::ConfigArg) -> Result<ExitCod
             let plan =
                 council::plan_members(&session.context(), &route, size.into(), &avoid, &member)?;
             record(&plan.pick, size.into(), &sources, config)?;
+            // A member passed over in `avoid` rests as it does after a route pick (docs/route.md, Accounts).
+            if !sources.no_record {
+                crate::route::settle_accounts(&session, &plan.pick, &avoid, None)?;
+            }
             if let PickFormat::Json = format {
                 println!(
                     "{}",

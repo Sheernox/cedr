@@ -568,11 +568,11 @@ impl RouteServer {
                 session
                     .context()
                     .pick_session(&a.route, size, &avoid, a.session.as_deref())?;
-            // A rest from `avoid` counts even when the pick then stops.
-            crate::route::settle_accounts(&session, &p, &avoid, a.session.as_deref())?;
             // A stop has no delegates, as kept work does; returned as an error, an agent following instructions
             // written before stops existed reports it instead of doing the work itself (docs/route.md, MCP tools).
+            // Its rests from `avoid` still count.
             if p.stop {
+                crate::route::settle_accounts(&session, &p, &avoid, a.session.as_deref())?;
                 return Err(cedr_route::Error::Usage(format!(
                     "stop: {} ({}); ask the user before doing this work",
                     p.route,
@@ -587,6 +587,8 @@ impl RouteServer {
                 a.escalates.as_deref(),
             )?;
             history::record_pick(&history::default_path(), &p, size, Utc::now())?;
+            // Settled only once the pick is valid and recorded, so a refused cascade link sets no rest or binding.
+            crate::route::settle_accounts(&session, &p, &avoid, a.session.as_deref())?;
             crate::route::auto_sync(me.config.as_deref());
             Ok(json(&p))
         })
@@ -651,14 +653,16 @@ impl RouteServer {
         blocking(move || {
             let size = Size::parse(a.size.as_deref().unwrap_or("medium"))?;
             let session = me.session(a.models)?;
+            let avoid = a.avoid.unwrap_or_default();
             let plan = council::plan_members(
                 &session.context(),
                 &a.route,
                 size,
-                &a.avoid.unwrap_or_default(),
+                &avoid,
                 &a.members.unwrap_or_default(),
             )?;
             history::record_pick(&history::default_path(), &plan.pick, size, Utc::now())?;
+            crate::route::settle_accounts(&session, &plan.pick, &avoid, None)?;
             crate::route::auto_sync(me.config.as_deref());
             Ok(json(&plan))
         })

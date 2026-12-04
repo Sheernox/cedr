@@ -1552,6 +1552,9 @@ candidates = [
   { target = "codex/sol", tier = 1 },
   { target = "codex-b/sol", tier = 1 },
 ]
+[routes.c]
+council = true
+candidates = [{ target = "codex/sol" }, { target = "codex-b/sol" }]
 "#,
     )
     .unwrap();
@@ -1606,4 +1609,20 @@ candidates = [
     );
     let bad = run(&["pick", "r", "--session-key", "", "--readings", &readings]);
     assert_eq!(bad.status.code(), Some(2));
+
+    // A council plan's `avoid` rests the member too.
+    let mut args = vec![
+        "council",
+        "plan",
+        "c",
+        "--avoid",
+        "codex-b",
+        "--readings",
+        &readings,
+    ];
+    args.extend(["--config", path.to_str().unwrap()]);
+    let plan = s.command(&args).output().unwrap();
+    assert!(plan.status.code().is_some(), "{plan:?}");
+    let p = pick(&[]);
+    assert_eq!(p["skipped"], json!(["codex-b=cooling"]), "{p}");
 }
