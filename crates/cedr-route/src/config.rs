@@ -381,7 +381,7 @@ impl ReadingsSource {
             ReadingsSource::Codex { harness, .. } => Some((ReaderKind::Codex, harness)),
             ReadingsSource::Muse { harness, .. } => Some((ReaderKind::Muse, harness)),
             ReadingsSource::Grok { harness, .. } => Some((ReaderKind::Grok, harness)),
-            ReadingsSource::ClaudeStatusline { harness } => {
+            ReadingsSource::ClaudeStatusline { harness, .. } => {
                 Some((ReaderKind::ClaudeStatusline, harness))
             }
             _ => None,
@@ -434,6 +434,9 @@ pub enum ReadingsSource {
     ClaudeStatusline {
         #[serde(default = "default_claude")]
         harness: String,
+        /// The Claude Code config directory this harness's account signs in from, whose usage
+        /// cache it reads; absolute, and only in a machine's own file, like every readings source.
+        config_dir: Option<PathBuf>,
     },
     /// Plan usage from `muse usage --json`.
     Muse {
@@ -849,11 +852,24 @@ impl Config {
                 sync.org
             ));
         }
+        // A relative directory would depend on where cedr happens to run.
+        for source in &self.readings {
+            if let ReadingsSource::ClaudeStatusline {
+                harness,
+                config_dir: Some(dir),
+            } = source
+                && (!dir.is_absolute() || dir.to_string_lossy().chars().any(char::is_control))
+            {
+                return Err(format!(
+                    "readings: claude-statusline config_dir for {harness:?} must be an absolute path"
+                ));
+            }
+        }
         for source in self.readings.iter().filter(|_| check_readers) {
             if let ReadingsSource::Codex { harness, .. }
             | ReadingsSource::Muse { harness, .. }
             | ReadingsSource::Grok { harness, .. }
-            | ReadingsSource::ClaudeStatusline { harness } = source
+            | ReadingsSource::ClaudeStatusline { harness, .. } = source
                 && !self.harnesses.contains_key(harness)
             {
                 return Err(format!("readings: unknown harness {harness:?}"));
@@ -1184,7 +1200,7 @@ pub fn load_selected(selected: Located) -> Result<Loaded> {
             .into_iter()
             .filter(|source| match source {
                 ReadingsSource::Codex { harness, .. }
-                | ReadingsSource::ClaudeStatusline { harness }
+                | ReadingsSource::ClaudeStatusline { harness, .. }
                 | ReadingsSource::Muse { harness, .. }
                 | ReadingsSource::Grok { harness, .. } => config.harness_for(harness).is_some(),
                 _ => true,
@@ -1280,6 +1296,19 @@ mod tests {
                 .contains("unsupported version 2")
         );
         assert!(parse("version = 1\n[thresholds]\nouts = 90\n").is_err());
+    }
+
+    #[test]
+    fn a_claude_config_dir_must_be_absolute() {
+        let text = |dir: &str| {
+            format!(
+                "version = 1\n[harnesses.claude_work]\n[[readings]]\nkind = \"claude-statusline\"\nharness = \"claude_work\"\nconfig_dir = \"{dir}\"\n"
+            )
+        };
+        let err = parse(&text(".claude-work")).unwrap_err();
+        assert!(err.contains("must be an absolute path"), "{err}");
+        #[cfg(unix)]
+        assert!(parse(&text("/srv/claude-work")).is_ok());
     }
 
     const CASCADE: &str = "version = 1\n[harnesses.codex]\n[routes.a]\ncandidates = [{ target = \"codex/sol\" }]\n[routes.j]\ncandidates = [{ target = \"codex/luna\" }]\n[routes.c]\ncouncil = true\ncandidates = [{ target = \"codex/sol\" }]\n";

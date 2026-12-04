@@ -2,6 +2,12 @@
 
 Every release of the `cedr` CLI, newest first. The GitHub release notes for a version are its entry here. The design contracts are [docs/route.md](docs/route.md) (Route and the MCP server), [docs/council.md](docs/council.md) (Council), [docs/design.md](docs/design.md) (Guard), [docs/sync.md](docs/sync.md) (Sync), [docs/monitor.md](docs/monitor.md) (Monitor), [docs/compare.md](docs/compare.md) (Compare), [docs/bench.md](docs/bench.md) (Bench), [docs/doctor.md](docs/doctor.md), [docs/update.md](docs/update.md) and [docs/telemetry.md](docs/telemetry.md); the user guides are at [cedr.dev/docs](https://cedr.dev/docs).
 
+## Unreleased
+
+- **Monitor reads every account.** `cedr monitor limits`, `cedr status`, `monitor_limits` and push read each plan harness the machine's routes define, not one T3 Code instance per vendor, so two Claude subscriptions run as `claude` and `claude_work` (`t3 = "claudeAgent_work"`) are stored, reported and projected as two plans. Setups with one plan per vendor read what they read before.
+- **Claude config per harness:** a `claude-statusline` source takes `config_dir`, the Claude Code config directory of its account, and reads that account's usage cache, with the same signed-in account check. Without it, the single-source behaviour is unchanged. See [docs/route.md](docs/route.md), Built-in readers.
+- **Doctor:** `route.statusline` checks each Claude plan, not only `claude`.
+
 ## v0.17.0 (2026-12-02)
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.17.0.png" alt="cedr v0.17.0: security routing" width="770">

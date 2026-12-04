@@ -307,3 +307,82 @@ fn limits_read_t3_code_first_including_antigravity() {
         ]
     );
 }
+
+#[test]
+fn limits_read_every_plan_the_routes_name_as_its_own_harness() {
+    let d = tempfile::tempdir().unwrap();
+    let now = chrono::Utc::now();
+    let later = (now + chrono::Duration::hours(3)).to_rfc3339();
+    let caches = d.path().join(".t3/caches");
+    std::fs::create_dir_all(&caches).unwrap();
+    for (instance, percent) in [("claudeAgent", 8), ("claudeAgent_work", 21)] {
+        let doc = serde_json::json!({"driver": "claudeAgent", "enabled": true, "usageLimits": {
+            "checkedAt": now.to_rfc3339(), "windows": [
+                {"id": "five_hour", "kind": "session", "usedPercent": percent, "resetsAt": later, "windowDurationMins": 300}]}});
+        std::fs::write(caches.join(format!("{instance}.json")), doc.to_string()).unwrap();
+    }
+    // A third account outside T3 Code, read from its own Claude config directory.
+    let home_dir = d.path().join("claude-home");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    let cache = serde_json::json!({"oauthAccount": {"accountUuid": "acct-h"}, "cachedUsageUtilization": {
+        "accountUuid": "acct-h", "fetchedAtMs": now.timestamp_millis(), "utilization": {
+        "five_hour": {"utilization": 33, "resets_at": later}}}});
+    std::fs::write(home_dir.join(".claude.json"), cache.to_string()).unwrap();
+    let config = d.path().join("config/cedr");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("routes.toml"),
+        format!(
+            "version = 1\n[harnesses.claude]\n[harnesses.claude_work]\nt3 = \"claudeAgent_work\"\n[harnesses.claude_home]\n[[readings]]\nkind = \"t3\"\n[[readings]]\nkind = \"claude-statusline\"\nharness = \"claude_home\"\nconfig_dir = {:?}\n",
+            home_dir.display().to_string()
+        ),
+    )
+    .unwrap();
+    let run = |state: &str| -> Vec<(String, f64)> {
+        let out = Command::new(env!("CARGO_BIN_EXE_cedr"))
+            .args(["monitor", "limits", "--format", "json"])
+            .env("HOME", d.path())
+            .env("PATH", "")
+            .env("XDG_STATE_HOME", d.path().join(state))
+            .env("XDG_CONFIG_HOME", d.path().join("config"))
+            .env("XDG_DATA_HOME", d.path().join("data"))
+            .env_remove("CEDR_ROUTES")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("T3CODE_HOME")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                assert_ne!(r["outlook"], "unknown", "{r}");
+                (
+                    r["harness"].as_str().unwrap().to_string(),
+                    r["percent"].as_f64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let expect = |claude: f64| {
+        vec![
+            ("claude".to_string(), claude),
+            ("claude_home".to_string(), 33.0),
+            ("claude_work".to_string(), 21.0),
+        ]
+    };
+    assert_eq!(run("state"), expect(8.0));
+    // Without T3 Code's reading, the default plan still comes from the cache this process sees.
+    std::fs::remove_file(caches.join("claudeAgent.json")).unwrap();
+    let own = cache
+        .to_string()
+        .replace("acct-h", "acct-p")
+        .replace(":33", ":44");
+    std::fs::write(d.path().join(".claude.json"), own).unwrap();
+    assert_eq!(run("state-2"), expect(44.0));
+}

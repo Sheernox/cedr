@@ -401,7 +401,25 @@ fn doctor_says_why_claude_has_no_reading_and_when_no_orchestrator_is_set() {
     let (state, message) = check("route.statusline");
     assert_eq!(state, "warn");
     assert!(message.contains("only with one"), "{message}");
-    fs::write(cfg.join("routes.toml"), routes).unwrap();
+    // Its own config_dir gives the second account its own cache, and each plan is judged alone.
+    let work = home.path().join("claude-work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(
+        cfg.join("routes.toml"),
+        format!(
+            "{routes}[harnesses.work]\n[[readings]]\nkind = \"claude-statusline\"\nharness = \"work\"\nconfig_dir = {:?}\n",
+            work.display().to_string()
+        ),
+    )
+    .unwrap();
+    let (state, message) = check("route.statusline");
+    assert_eq!(state, "warn");
+    assert!(
+        message.starts_with("claude: no status line; readings come from Claude Code's usage cache; work: Claude has no plan reading"),
+        "{message}"
+    );
+    fs::copy(home.path().join(".claude.json"), work.join(".claude.json")).unwrap();
+    assert_eq!(check("route.statusline").0, "ok");
     fs::write(
         cfg.join("routes.toml"),
         format!("{routes}[orchestrator]\nharness = \"claude\"\nmodel = \"opus\"\n"),

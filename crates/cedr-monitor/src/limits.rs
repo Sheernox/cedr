@@ -2,6 +2,7 @@
 use crate::{Result, store::Store};
 use chrono::Utc;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 pub fn project(mut v: Value, now: i64) -> Value {
     let used = v["percent"].as_f64();
     let reset = v["resetsAt"]
@@ -48,55 +49,138 @@ pub fn refresh(db: &Store) -> Vec<String> {
     refresh_rest(db, errors, &|h| from_t3(&t3, h))
 }
 
+/// T3 Code's default instance ids, under the harness names Monitor reports.
+const T3_DEFAULTS: [(&str, &str); 5] = [
+    ("claude", "claudeAgent"),
+    ("codex", "codex"),
+    ("muse", "muse"),
+    ("grok", "grok"),
+    ("antigravity", "antigravity"),
+];
+
+/// This machine's routes, which name the plans it has beyond one per vendor. None without a routes
+/// file; one that cannot be loaded is a warning, and Monitor reads the defaults alone.
+fn machine_routes(errors: &mut Vec<String>) -> Option<cedr_route::config::Config> {
+    let path = cedr_route::config::machine_path(None).ok()?;
+    match cedr_route::config::load(&path) {
+        Ok(loaded) => Some(loaded.config),
+        Err(e) => {
+            errors.push(format!(
+                "routes not read, so only each vendor's default plan is: {e}"
+            ));
+            None
+        }
+    }
+}
+
+/// The T3 Code instances to read, as (harness, instance): the defaults, with a route harness's own
+/// `t3` id in place of its default, then every other plan harness in the routes under its id, read
+/// from its `t3` id (default the harness id), as Route reads it. An instance is read once, under
+/// the first harness to claim it, so a setup with one plan per vendor reads exactly the defaults.
+fn t3_instances(routes: Option<&cedr_route::config::Config>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = T3_DEFAULTS
+        .iter()
+        .map(|(h, i)| {
+            let own = routes
+                .and_then(|c| c.harnesses.get(*h))
+                .and_then(|c| c.t3.as_deref());
+            (h.to_string(), own.unwrap_or(i).to_string())
+        })
+        .collect();
+    let plans = routes
+        .into_iter()
+        .flat_map(|c| &c.harnesses)
+        .filter(|(id, h)| {
+            h.billing == cedr_route::config::Billing::Plan
+                && !T3_DEFAULTS.iter().any(|(d, _)| d == id)
+        });
+    for (id, h) in plans {
+        let instance = h.t3.as_deref().unwrap_or(id);
+        if !out.iter().any(|(_, i)| i == instance) {
+            out.push((id.clone(), instance.to_string()));
+        }
+    }
+    out
+}
+
+/// The Claude plans to read without T3 Code, as (harness, Claude Code config file whose usage
+/// cache it reads, if any): the routes' `claude-statusline` sources, plus `claude` with the config
+/// this process sees while no source names `claude` and every source has its own `config_dir`,
+/// so the default plan Monitor always read stays read beside other accounts.
+fn claude_plans(routes: Option<&cedr_route::config::Config>) -> Vec<(String, Option<PathBuf>)> {
+    let mut sources: Vec<(String, Option<&std::path::Path>)> = routes
+        .into_iter()
+        .flat_map(|c| &c.readings)
+        .filter_map(|s| match s {
+            cedr_route::config::ReadingsSource::ClaudeStatusline {
+                harness,
+                config_dir,
+            } => Some((harness.clone(), config_dir.as_deref())),
+            _ => None,
+        })
+        .collect();
+    if sources.iter().all(|(h, d)| h != "claude" && d.is_some()) {
+        sources.push(("claude".into(), None));
+    }
+    let dirs: Vec<_> = sources.iter().map(|(_, d)| *d).collect();
+    sources
+        .iter()
+        .map(|(h, _)| h.clone())
+        .zip(cedr_route::readers::claude_cache_files(&dirs))
+        .collect()
+}
+
 /// Updates the store using only cached sources, without contacting agents or vendors.
 pub fn refresh_cached(db: &Store) -> (Value, Vec<String>) {
     let mut errors = vec![];
-    // T3 Code's default instance ids, under the harness names Monitor reports.
-    let harnesses: Vec<cedr_route::readers::T3Harness> = [
-        ("claude", "claudeAgent"),
-        ("codex", "codex"),
-        ("muse", "muse"),
-        ("grok", "grok"),
-        ("antigravity", "antigravity"),
-    ]
-    .into_iter()
-    .map(|(harness, instance)| cedr_route::readers::T3Harness {
-        harness,
-        instance,
-        effort_option: None,
-    })
-    .collect();
+    let routes = machine_routes(&mut errors);
+    let instances = t3_instances(routes.as_ref());
+    let harnesses: Vec<cedr_route::readers::T3Harness> = instances
+        .iter()
+        .map(|(harness, instance)| cedr_route::readers::T3Harness {
+            harness,
+            instance,
+            effort_option: None,
+        })
+        .collect();
     let (t3, warnings) =
         cedr_route::readers::t3(&cedr_route::t3::caches(), &harnesses, Utc::now(), |_| 600);
     errors.extend(warnings);
     if db.readings(&t3).is_err() {
         errors.push("cannot save T3 Code readings".into());
     }
-    if from_t3(&t3, "claude") {
-        return (t3, errors);
+    for (harness, cache) in claude_plans(routes.as_ref()) {
+        if !from_t3(&t3, &harness) {
+            claude(db, &harness, cache.as_deref(), &mut errors);
+        }
     }
-    let path = cedr_route::readers::statusline_path("claude");
+    (t3, errors)
+}
+
+/// Stores a Claude plan's status line capture and its usage cache, each as its own reading.
+fn claude(db: &Store, harness: &str, cache: Option<&std::path::Path>, errors: &mut Vec<String>) {
+    let path = cedr_route::readers::statusline_path(harness);
     if let Ok(b) = std::fs::read(path) {
         match serde_json::from_slice::<Value>(&b) {
             Ok(v) => {
                 if db.readings(&v).is_err() {
-                    errors.push("cannot save Claude readings".into());
+                    errors.push(format!("cannot save {harness} readings"));
                 }
             }
-            Err(_) => errors.push("invalid Claude capture".into()),
+            Err(_) => errors.push(format!("invalid {harness} capture")),
         }
     }
     // Hosts that run Claude Code through its SDK have no status line, only its own usage cache.
-    match cedr_route::readers::claude_usage("claude") {
+    let Some(cache) = cache else { return };
+    match cedr_route::readers::claude_usage(harness, cache) {
         Ok(Some(v)) => {
             if db.readings(&v).is_err() {
-                errors.push("cannot save Claude readings".into());
+                errors.push(format!("cannot save {harness} readings"));
             }
         }
         Ok(None) => {}
-        Err(_) => errors.push("Claude Code's usage cache unreadable".into()),
+        Err(_) => errors.push(format!("{harness}: Claude Code's usage cache unreadable")),
     }
-    (t3, errors)
 }
 
 fn from_t3(t3: &Value, harness: &str) -> bool {

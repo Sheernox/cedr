@@ -330,13 +330,29 @@ pub fn claude_config_path() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".claude.json"))
 }
 
-/// The plan usage Claude Code last cached, as a readings document. Ok(None) when there is no
-/// config file or no cache in it yet; an error when either is unreadable.
-pub fn claude_usage(harness: &str) -> Result<Option<Value>, String> {
-    let Some(path) = claude_config_path() else {
-        return Ok(None);
-    };
-    let file = match std::fs::File::open(&path) {
+/// The Claude Code config file whose usage cache each `claude-statusline` source reads, given the
+/// sources' `config_dir`s in order: its own directory's, else the file this process sees when it is
+/// the only source without a directory and no other source's directory holds that file. A cache
+/// names no harness, so a source left without one reads its status line captures only.
+pub fn claude_cache_files(dirs: &[Option<&Path>]) -> Vec<Option<PathBuf>> {
+    // Compared resolved, so a link to the process's directory still counts as that directory.
+    let resolved = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let own: Vec<PathBuf> = dirs.iter().flatten().map(|d| resolved(d)).collect();
+    let process = claude_config_path()
+        .filter(|p| !p.parent().is_some_and(|d| own.contains(&resolved(d))))
+        .filter(|_| dirs.iter().filter(|d| d.is_none()).count() == 1);
+    dirs.iter()
+        .map(|d| match d {
+            Some(d) => Some(d.join(".claude.json")),
+            None => process.clone(),
+        })
+        .collect()
+}
+
+/// The plan usage Claude Code last cached in its config file at `path`, as a readings document.
+/// Ok(None) when there is no file or no cache in it yet; an error when either is unreadable.
+pub fn claude_usage(harness: &str, path: &Path) -> Result<Option<Value>, String> {
+    let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", path.display())),

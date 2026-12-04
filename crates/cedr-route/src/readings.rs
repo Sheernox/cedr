@@ -229,19 +229,16 @@ impl Readings {
 pub fn collect(config: &Config, config_dir: &Path, now: DateTime<Utc>) -> (Readings, Vec<String>) {
     let mut readings = Readings::default();
     let mut warnings = Vec::new();
-    // Claude Code's usage cache belongs to the one account this process sees, so it cannot tell
-    // several Claude harnesses apart; those read only their status line captures.
-    let claude_cache = config
-        .readings
-        .iter()
-        .filter(|s| matches!(s, ReadingsSource::ClaudeStatusline { .. }))
-        .count()
-        == 1;
+    let mut claude_caches = crate::readers::claude_cache_files(&claude_dirs(config)).into_iter();
     for source in &config.readings {
+        let claude_cache = match source {
+            ReadingsSource::ClaudeStatusline { .. } => claude_caches.next().flatten(),
+            _ => None,
+        };
         if covered(config, &readings, source) {
             continue;
         }
-        match fetch(config, source, config_dir, now, claude_cache) {
+        match fetch(config, source, config_dir, now, claude_cache.as_deref()) {
             Ok(Fetched { doc, warning }) => {
                 readings.merge(config, &doc);
                 warnings.extend(warning);
@@ -250,6 +247,18 @@ pub fn collect(config: &Config, config_dir: &Path, now: DateTime<Utc>) -> (Readi
         }
     }
     (readings, warnings)
+}
+
+/// Each `claude-statusline` source's `config_dir`, in order (see `readers::claude_cache_files`).
+fn claude_dirs(config: &Config) -> Vec<Option<&Path>> {
+    config
+        .readings
+        .iter()
+        .filter_map(|s| match s {
+            ReadingsSource::ClaudeStatusline { config_dir, .. } => Some(config_dir.as_deref()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A built-in reader whose harness an earlier source already read would only repeat the work and
@@ -322,7 +331,7 @@ fn fetch(
     source: &ReadingsSource,
     config_dir: &Path,
     now: DateTime<Utc>,
-    claude_cache: bool,
+    claude_cache: Option<&Path>,
 ) -> Result<Fetched, String> {
     match source {
         ReadingsSource::File { path } => {
@@ -395,14 +404,15 @@ fn fetch(
             crate::readers::grok(harness, COMMAND_TIMEOUT)
                 .map_err(|e| format!("grok readings unavailable ({e})"))
         }),
-        ReadingsSource::ClaudeStatusline { harness } => claude(harness, claude_cache),
+        ReadingsSource::ClaudeStatusline { harness, .. } => claude(harness, claude_cache),
     }
 }
 
-/// The newer of the status line capture and Claude Code's own usage cache. Hosts that run Claude
-/// Code through its SDK (no status line) only have the cache. A capture that fails is an error only
-/// without a cache; a cache that fails beside a capture is a warning, since it alone has model windows.
-fn claude(harness: &str, use_cache: bool) -> Result<Fetched, String> {
+/// The newer of the status line capture and Claude Code's own usage cache in `cache`, the config
+/// file assigned to this harness, if any. Hosts that run Claude Code through its SDK (no status
+/// line) only have the cache. A capture that fails is an error only without a cache; a cache that
+/// fails beside a capture is a warning, since it alone has model windows.
+fn claude(harness: &str, cache: Option<&Path>) -> Result<Fetched, String> {
     let path = crate::readers::statusline_path(harness);
     let capture = match read_file(&path, MAX_BYTES) {
         Ok(bytes) => parse_doc(&bytes)
@@ -411,11 +421,10 @@ fn claude(harness: &str, use_cache: bool) -> Result<Fetched, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("readings {}: {e}", path.display())),
     };
-    let cache = if use_cache {
-        crate::readers::claude_usage(harness)
-            .map_err(|e| format!("claude readings unavailable ({e})"))
-    } else {
-        Ok(None)
+    let cache = match cache {
+        Some(file) => crate::readers::claude_usage(harness, file)
+            .map_err(|e| format!("claude readings unavailable ({e})")),
+        None => Ok(None),
     };
     let fetched = |d: &Value| parse_ts(&d["harnesses"][0]["fetchedAt"]);
     match (capture, cache) {

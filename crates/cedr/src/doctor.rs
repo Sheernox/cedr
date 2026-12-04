@@ -578,98 +578,13 @@ pub fn checks(root: &Path) -> Vec<Check> {
             .or_else(|| std::env::var_os("USERPROFILE"))
             .unwrap_or_default(),
     );
-    // Claude Code reads its settings from CLAUDE_CONFIG_DIR when set.
-    let claude_settings = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        Some(dir) => PathBuf::from(dir).join("settings.json"),
-        None => home.join(".claude/settings.json"),
-    };
-    let statusline = std::fs::read(claude_settings)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .is_some_and(|v| {
-            v["statusLine"]["command"]
-                .as_str()
-                .is_some_and(|s| s.contains("cedr route statusline"))
-        });
-    // Claude Code run through its SDK (T3 Code and other orchestrators) renders no status line,
-    // so its own usage cache is the reading there.
-    // T3 Code runs Claude Code from a provider profile with no program on PATH; Route's machine
-    // check counts that as present, so this check does too.
-    let installed_claude = installed("claude")
-        || routes.as_ref().is_ok_and(|l| {
-            l.config.harnesses.contains_key("claude")
-                && !cedr_route::machine::absent(&l.config)
-                    .0
-                    .contains_key("claude")
-        });
-    // Route reads the cache only for a single claude-statusline source (docs/route.md).
-    let sources = routes.as_ref().map_or(0, |l| {
-        l.config
-            .readings
-            .iter()
-            .filter(|s| matches!(s, config::ReadingsSource::ClaudeStatusline { .. }))
-            .count()
-    });
-    // T3 Code's own reading of Claude comes first when the routes read it.
-    let from_t3 = installed_claude
-        && routes.as_ref().is_ok_and(|l| {
-            let c = &l.config;
-            let instance = c
-                .harnesses
-                .get("claude")
-                .and_then(|h| h.t3.as_deref())
-                .unwrap_or("claude");
-            c.readings
-                .iter()
-                .any(|s| matches!(s, config::ReadingsSource::T3))
-                && cedr_route::readers::t3(
-                    &cedr_route::t3::caches(),
-                    &[cedr_route::readers::T3Harness {
-                        harness: "claude",
-                        instance,
-                        effort_option: None,
-                    }],
-                    chrono::Utc::now(),
-                    |h| c.limits(Some(h), None).fresh_seconds,
-                )
-                .0["harnesses"]
-                    .as_array()
-                    .is_some_and(|e| !e.is_empty())
-        });
-    let cache = if installed_claude && !statusline && !from_t3 {
-        cedr_route::readers::claude_usage("claude")
-    } else {
-        Ok(None)
-    };
-    let (state, message) = match (installed_claude, statusline, &cache) {
-        (false, _, _) => ("skip", "harness absent".to_string()),
-        _ if from_t3 => ("ok", "readings come from T3 Code".to_string()),
-        (true, true, _) => ("ok", "status line configured".to_string()),
-        (true, false, Err(e)) => (
-            "warn",
-            format!("Claude Code's usage cache cannot be read ({e})"),
-        ),
-        (true, false, Ok(Some(_))) if sources != 1 => (
-            "warn",
-            format!(
-                "no status line, and Claude Code's usage cache is read only with one claude-statusline readings source (the routes have {sources})"
-            ),
-        ),
-        (true, false, Ok(Some(_))) => (
-            "ok",
-            "no status line; readings come from Claude Code's usage cache".to_string(),
-        ),
-        (true, false, Ok(None)) => (
-            "warn",
-            "Claude has no plan reading: no status line runs cedr route statusline (hosts that run Claude Code through its SDK show none), and Claude Code has not cached its plan usage yet".to_string(),
-        ),
-    };
+    let (state, message) = claude_readings(routes.as_ref().ok(), &home);
     add(
         &mut out,
         "route.statusline",
         state,
         message,
-        "Configure Claude statusLine.command to run cedr route statusline, or run Claude Code signed in to a Pro or Max plan; without Claude on this machine, add claude to [machine] skip",
+        "Configure Claude statusLine.command to run cedr route statusline (with --harness for a harness other than claude), or run Claude Code signed in to a Pro or Max plan; give each Claude harness's claude-statusline source the config_dir its account uses; without Claude on this machine, add claude to [machine] skip",
     );
     let sync_error = std::fs::metadata(cedr_route::sync::log_path()).is_ok_and(|m| m.len() > 0);
     add(
@@ -1152,4 +1067,192 @@ fn add_shadowed(out: &mut Vec<Check>, root: &Path, configured: bool) {
         },
         FIX,
     );
+}
+
+/// `route.statusline`: whether each Claude plan has a reading: `claude`, every harness a
+/// `claude-statusline` source names, and every plan harness T3 Code runs as Claude. With one, the
+/// message is that plan's; with several, each present one's, by harness.
+fn claude_readings(routes: Option<&config::Loaded>, home: &Path) -> (&'static str, String) {
+    let cfg = routes.map(|l| &l.config);
+    let sources: Vec<(&str, Option<&Path>)> = cfg
+        .into_iter()
+        .flat_map(|c| &c.readings)
+        .filter_map(|s| match s {
+            config::ReadingsSource::ClaudeStatusline {
+                harness,
+                config_dir,
+            } => Some((harness.as_str(), config_dir.as_deref())),
+            _ => None,
+        })
+        .collect();
+    let files = cedr_route::readers::claude_cache_files(
+        &sources.iter().map(|(_, d)| *d).collect::<Vec<_>>(),
+    );
+    let t3_source = cfg.is_some_and(|c| {
+        c.readings
+            .iter()
+            .any(|s| matches!(s, config::ReadingsSource::T3))
+    });
+    let instance = |h: &str| {
+        cfg.and_then(|c| c.harnesses.get(h))
+            .and_then(|h| h.t3.clone())
+            .unwrap_or_else(|| h.to_string())
+    };
+    let mut harnesses = vec!["claude".to_string()];
+    let t3_claude = cfg
+        .into_iter()
+        .flat_map(|c| &c.harnesses)
+        .filter(|(id, h)| {
+            h.billing == config::Billing::Plan
+                && cedr_route::t3::read(&cedr_route::t3::caches(), &instance(id))
+                    .is_ok_and(|p| p.is_some_and(|p| p.driver == "claudeAgent"))
+        });
+    for h in sources
+        .iter()
+        .map(|(h, _)| h.to_string())
+        .chain(t3_claude.map(|(id, _)| id.clone()))
+    {
+        if !harnesses.contains(&h) {
+            harnesses.push(h);
+        }
+    }
+    let absent = cfg.map(|c| cedr_route::machine::absent(c).0);
+    let mut results = Vec::new();
+    for h in &harnesses {
+        let source = sources.iter().position(|(s, _)| s == h);
+        let dir = source.and_then(|i| sources[i].1);
+        // T3 Code runs Claude Code from a provider profile with no program on PATH; Route's machine
+        // check counts that as present, so this check does too.
+        let defined = cfg.is_some_and(|c| c.harnesses.contains_key(h.as_str()))
+            && !absent.as_ref().is_some_and(|a| a.contains_key(h.as_str()));
+        let present = defined || (h == "claude" && installed("claude"));
+        // Claude Code reads its settings from CLAUDE_CONFIG_DIR when set, and a source's account
+        // from its own config_dir.
+        let settings = match dir {
+            Some(dir) => dir.join("settings.json"),
+            None => match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+                Some(dir) => PathBuf::from(dir).join("settings.json"),
+                None => home.join(".claude/settings.json"),
+            },
+        };
+        let statusline = std::fs::read(settings)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|v| {
+                v["statusLine"]["command"].as_str().is_some_and(|s| {
+                    s.contains("cedr route statusline") && statusline_harness(s) == h
+                })
+            });
+        // T3 Code's own reading of Claude comes first when the routes read it.
+        let from_t3 = present
+            && t3_source
+            && cfg.is_some_and(|c| {
+                let instance = instance(h);
+                cedr_route::readers::t3(
+                    &cedr_route::t3::caches(),
+                    &[cedr_route::readers::T3Harness {
+                        harness: h,
+                        instance: &instance,
+                        effort_option: None,
+                    }],
+                    chrono::Utc::now(),
+                    |h| c.limits(Some(h), None).fresh_seconds,
+                )
+                .0["harnesses"]
+                    .as_array()
+                    .is_some_and(|e| !e.is_empty())
+            });
+        // Claude Code run through its SDK (T3 Code and other orchestrators) renders no status
+        // line, so its own usage cache is the reading there. The file Route would read, else the
+        // one this process sees, to say why it is not read.
+        let assigned = source.and_then(|i| files[i].clone());
+        let file = assigned.clone().or_else(|| {
+            dir.is_none()
+                .then(cedr_route::readers::claude_config_path)
+                .flatten()
+        });
+        let cache = match file {
+            Some(f) if present && !statusline && !from_t3 => {
+                cedr_route::readers::claude_usage(h, &f)
+            }
+            _ => Ok(None),
+        };
+        let shared = sources.iter().filter(|(_, d)| d.is_none()).count();
+        let (state, message) = match (present, statusline, &cache) {
+            (false, _, _) => ("skip", "harness absent".to_string()),
+            _ if from_t3 => ("ok", "readings come from T3 Code".to_string()),
+            (true, true, _) => ("ok", "status line configured".to_string()),
+            (true, false, Err(e)) => (
+                "warn",
+                format!("Claude Code's usage cache cannot be read ({e})"),
+            ),
+            (true, false, Ok(Some(_))) if source.is_none() => (
+                "warn",
+                format!(
+                    "no status line, and Claude Code's usage cache is read only through a claude-statusline readings source, which the routes do not have for {h}"
+                ),
+            ),
+            (true, false, Ok(Some(_))) if assigned.is_none() => (
+                "warn",
+                format!(
+                    "no status line, and Claude Code's usage cache is read only with one claude-statusline readings source without a config_dir (the routes have {shared})"
+                ),
+            ),
+            (true, false, Ok(Some(_))) => (
+                "ok",
+                "no status line; readings come from Claude Code's usage cache".to_string(),
+            ),
+            (true, false, Ok(None)) => (
+                "warn",
+                "Claude has no plan reading: no status line runs cedr route statusline (hosts that run Claude Code through its SDK show none), and Claude Code has not cached its plan usage yet".to_string(),
+            ),
+        };
+        results.push((h.as_str(), state, message));
+    }
+    if let [(_, state, message)] = results.as_slice() {
+        return (state, message.clone());
+    }
+    let shown: Vec<_> = results.iter().filter(|r| r.1 != "skip").collect();
+    if shown.is_empty() {
+        return ("skip", "harness absent".to_string());
+    }
+    let state = if shown.iter().any(|r| r.1 == "warn") {
+        "warn"
+    } else {
+        "ok"
+    };
+    let message = shown
+        .iter()
+        .map(|(h, _, m)| format!("{h}: {m}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    (state, message)
+}
+
+/// The harness a status line command captures for: its `--harness` value, default `claude`.
+fn statusline_harness(command: &str) -> &str {
+    let mut words = command.split_whitespace();
+    while let Some(w) = words.next() {
+        if w == "--harness" {
+            return words.next().unwrap_or("");
+        }
+        if let Some(h) = w.strip_prefix("--harness=") {
+            return h;
+        }
+    }
+    "claude"
+}
+
+#[cfg(test)]
+mod statusline_tests {
+    #[test]
+    fn a_status_line_captures_for_its_exact_harness() {
+        use super::statusline_harness as h;
+        assert_eq!(h("cedr route statusline"), "claude");
+        assert_eq!(
+            h("cedr route statusline --harness claude_work"),
+            "claude_work"
+        );
+        assert_eq!(h("cedr route statusline --harness=work -- other"), "work");
+    }
 }

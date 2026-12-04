@@ -1132,6 +1132,52 @@ fn several_claude_harnesses_never_share_one_usage_cache() {
         out.contains("claude no reading") && out.contains("work no reading"),
         "{out}"
     );
+    // Its own config_dir gives each account its own cache, and leaves this process's to the other.
+    let work = s.dir.path().join("claude-work");
+    std::fs::create_dir_all(&work).unwrap();
+    let work_cache = |signed_in: &str| {
+        json!({"oauthAccount": {"accountUuid": signed_in}, "cachedUsageUtilization": {
+            "accountUuid": "acct-b", "fetchedAtMs": now.timestamp_millis(), "utilization": {
+            "five_hour": {"utilization": 7, "resets_at": (now + chrono::Duration::hours(3)).to_rfc3339()}}}})
+    };
+    std::fs::write(work.join(".claude.json"), work_cache("acct-b").to_string()).unwrap();
+    let cfg = routes_file(
+        &s,
+        &format!(
+            "version = 1\n[harnesses.claude]\n[harnesses.work]\n[[readings]]\nkind = \"claude-statusline\"\n[[readings]]\nkind = \"claude-statusline\"\nharness = \"work\"\nconfig_dir = {:?}\n",
+            work.display().to_string()
+        ),
+    );
+    let out = stdout(&s.cedr(&["route", "pools", "--config", &cfg]));
+    assert!(
+        out.contains("claude s39%") && out.contains("work s7%"),
+        "{out}"
+    );
+    // A cache another account left behind there is still no reading.
+    std::fs::write(work.join(".claude.json"), work_cache("acct-c").to_string()).unwrap();
+    let out = stdout(&s.cedr(&["route", "pools", "--config", &cfg]));
+    assert!(
+        out.contains("claude s39%") && out.contains("work no reading"),
+        "{out}"
+    );
+    // A config_dir linking to this process's own directory takes that cache from the other.
+    #[cfg(unix)]
+    {
+        let link = s.dir.path().join("claude-link");
+        std::os::unix::fs::symlink(&claude, &link).unwrap();
+        let cfg = routes_file(
+            &s,
+            &format!(
+                "version = 1\n[harnesses.claude]\n[harnesses.work]\n[[readings]]\nkind = \"claude-statusline\"\n[[readings]]\nkind = \"claude-statusline\"\nharness = \"work\"\nconfig_dir = {:?}\n",
+                link.display().to_string()
+            ),
+        );
+        let out = stdout(&s.cedr(&["route", "pools", "--config", &cfg]));
+        assert!(
+            out.contains("claude no reading") && out.contains("work s39%"),
+            "{out}"
+        );
+    }
 }
 
 #[test]
