@@ -24,6 +24,9 @@ pub struct Config {
     pub orchestrator: Option<Orchestrator>,
     #[serde(default)]
     pub harnesses: BTreeMap<String, Harness>,
+    /// How accounts of one vendor are chosen between (docs/route.md, Accounts).
+    #[serde(default)]
+    pub accounts: Accounts,
     #[serde(default)]
     pub model_windows: BTreeMap<String, ModelWindow>,
     #[serde(default)]
@@ -322,7 +325,7 @@ pub struct Orchestrator {
     pub model: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Harness {
     #[serde(default)]
@@ -348,6 +351,121 @@ pub struct Harness {
     /// Overrides `[thresholds]` for this plan.
     #[serde(default)]
     pub thresholds: Thresholds,
+    /// The account group this harness belongs to; its own id when unset.
+    pub account: Option<String>,
+    /// False pauses the harness: every pick and council skips it.
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+    /// Higher is used first under `fill-first`.
+    #[serde(default)]
+    pub priority: i64,
+    /// Share under `weighted`, 1 to 1000.
+    #[serde(default = "one")]
+    pub weight: i64,
+    /// Model families or ids this account never takes.
+    #[serde(default)]
+    pub exclude_models: Vec<String>,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+fn one() -> i64 {
+    1
+}
+
+/// How a group's accounts are narrowed to one before the tier is ranked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Strategy {
+    /// No narrowing: every account competes on plan use.
+    #[default]
+    Balanced,
+    FillFirst,
+    RoundRobin,
+    Weighted,
+}
+
+impl Strategy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Strategy::Balanced => "balanced",
+            Strategy::FillFirst => "fill-first",
+            Strategy::RoundRobin => "round-robin",
+            Strategy::Weighted => "weighted",
+        }
+    }
+}
+
+/// A length of time in `[accounts]`: `0` (off) or whole minutes or hours such as `15m` or `2h`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Span(u32, SpanUnit);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SpanUnit {
+    #[default]
+    Minutes,
+    Hours,
+}
+
+impl Span {
+    pub fn is_off(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn duration(self) -> chrono::Duration {
+        match self.1 {
+            SpanUnit::Minutes => chrono::Duration::minutes(i64::from(self.0)),
+            SpanUnit::Hours => chrono::Duration::hours(i64::from(self.0)),
+        }
+    }
+
+    fn parse(text: &str) -> std::result::Result<Span, String> {
+        let bad =
+            || format!("{text:?} must be 0 or a whole number with m or h, like \"15m\" or \"2h\"");
+        if text == "0" {
+            return Ok(Span::default());
+        }
+        let (digits, unit) = match text.char_indices().last() {
+            Some((at, 'm')) => (&text[..at], SpanUnit::Minutes),
+            Some((at, 'h')) => (&text[..at], SpanUnit::Hours),
+            _ => return Err(bad()),
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
+        }
+        Ok(Span(digits.parse().map_err(|_| bad())?, unit))
+    }
+}
+
+impl<'de> Deserialize<'de> for Span {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Span, D::Error> {
+        let text = String::deserialize(d)?;
+        Span::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// `[accounts]`: how a vendor's several plans share its work.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accounts {
+    #[serde(default)]
+    pub strategy: Strategy,
+    /// How long a harness named in `avoid` rests; off by default.
+    #[serde(default)]
+    pub cooldown: Span,
+    /// How long one session's picks stay on the account they started on; off by default.
+    #[serde(default)]
+    pub affinity: Span,
+    #[serde(default)]
+    pub groups: BTreeMap<String, AccountGroup>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountGroup {
+    pub strategy: Option<Strategy>,
 }
 
 /// The built-in readers a harness can name as its usage source.
@@ -619,6 +737,51 @@ pub struct GrantRow<'a> {
 }
 
 impl Config {
+    /// The account group a harness belongs to.
+    pub fn group_of<'a>(&'a self, harness: &'a str) -> &'a str {
+        self.harnesses
+            .get(harness)
+            .and_then(|h| h.account.as_deref())
+            .unwrap_or(harness)
+    }
+
+    pub fn strategy_of(&self, group: &str) -> Strategy {
+        self.accounts
+            .groups
+            .get(group)
+            .and_then(|g| g.strategy)
+            .unwrap_or(self.accounts.strategy)
+    }
+
+    /// Whether a pick reads this machine's pick history (round-robin and weighted groups).
+    pub fn uses_history(&self) -> bool {
+        let counted = |s| matches!(s, Strategy::RoundRobin | Strategy::Weighted);
+        counted(self.accounts.strategy)
+            || self
+                .accounts
+                .groups
+                .values()
+                .any(|g| g.strategy.is_some_and(counted))
+    }
+
+    /// Whether the account state file matters: cooldowns or session affinity are on.
+    pub fn uses_account_state(&self) -> bool {
+        !self.accounts.cooldown.is_off() || !self.accounts.affinity.is_off()
+    }
+
+    pub fn paused(&self, harness: &str) -> bool {
+        self.harnesses.get(harness).is_some_and(|h| !h.enabled)
+    }
+
+    /// Whether the harness lists the target's model (as named or as resolved) in `exclude_models`.
+    pub fn excludes(&self, harness: &str, name: &str, model: &str) -> bool {
+        self.harnesses.get(harness).is_some_and(|h| {
+            h.exclude_models
+                .iter()
+                .any(|e| e == name || e == model || crate::pool::in_family(model, e))
+        })
+    }
+
     pub fn missing_grant(&self, harness: &str, required: &[Grant]) -> Option<Grant> {
         let held = self.machine.as_ref().and_then(|m| m.grants.get(harness));
         required
@@ -814,6 +977,24 @@ impl Config {
         for (id, h) in &self.harnesses {
             h.thresholds
                 .validate(&format!("harnesses.{id}.thresholds"))?;
+            if let Some(account) = &h.account
+                && !self.harnesses.contains_key(account)
+            {
+                return Err(format!(
+                    "harnesses.{id}.account {account:?} must name a defined harness"
+                ));
+            }
+            if !(1..=1000).contains(&h.weight) {
+                return Err(format!(
+                    "harnesses.{id}.weight {} must be between 1 and 1000",
+                    h.weight
+                ));
+            }
+            if h.exclude_models.iter().any(|m| m.trim().is_empty()) {
+                return Err(format!(
+                    "harnesses.{id}.exclude_models must not hold an empty name"
+                ));
+            }
             if let Some(command) = &h.command {
                 let ok = if Path::new(command).is_absolute() {
                     !command.chars().any(char::is_control)
@@ -827,6 +1008,13 @@ impl Config {
                         "harnesses.{id}.command {command:?} must be a program name or an absolute path, without arguments"
                     ));
                 }
+            }
+        }
+        for group in self.accounts.groups.keys() {
+            if !self.harnesses.keys().any(|id| self.group_of(id) == group) {
+                return Err(format!(
+                    "accounts.groups.{group} is not the account group of any harness"
+                ));
             }
         }
         if let Some(name) = self.machine.as_ref().and_then(|m| m.name.as_ref())

@@ -1530,3 +1530,79 @@ fn mcp_guard_reports_match_cli_json_and_gates() {
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn avoid_rests_an_account_until_uncool_and_a_session_key_keeps_its_account() {
+    let s = Scratch::new(10.0, 20.0);
+    let path = s.dir.path().join("routes.toml");
+    std::fs::write(
+        &path,
+        r#"version = 1
+[accounts]
+cooldown = "15m"
+affinity = "30m"
+[harnesses.codex]
+models = ["gpt-6.1-sol"]
+[harnesses.codex-b]
+account = "codex"
+models = ["gpt-6.1-sol"]
+[routes.r]
+candidates = [
+  { target = "codex/sol", tier = 1 },
+  { target = "codex-b/sol", tier = 1 },
+]
+"#,
+    )
+    .unwrap();
+    let readings = s.readings();
+    let run = |args: &[&str]| {
+        let mut all = vec!["route"];
+        all.extend_from_slice(args);
+        all.extend(["--config", path.to_str().unwrap()]);
+        s.command(&all).output().unwrap()
+    };
+    let pick = |extra: &[&str]| {
+        let mut args = vec!["pick", "r", "--format", "json", "--readings", &readings];
+        args.extend_from_slice(extra);
+        let o = run(&args);
+        serde_json::from_slice::<Value>(&o.stdout).unwrap_or_else(|_| {
+            panic!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )
+        })
+    };
+    let target = |p: &Value| p["delegates"][0]["target"].as_str().unwrap().to_string();
+
+    let p = pick(&["--avoid", "codex"]);
+    assert_eq!(target(&p), "codex-b/gpt-6.1-sol");
+    assert_eq!(p["skipped"], json!(["codex=avoided"]));
+    let p = pick(&[]);
+    assert_eq!(p["skipped"], json!(["codex=cooling"]));
+
+    let pools = run(&["pools", "--format", "json", "--readings", &readings]);
+    let rows: Value = serde_json::from_slice(&pools.stdout).unwrap();
+    assert!(rows[0]["cooling_until"].is_string(), "{rows}");
+    assert!(stdout(&run(&["pools", "--readings", &readings])).contains("(cooling until "));
+
+    assert_eq!(stdout(&run(&["uncool", "codex"])), "codex: rest ended\n");
+    assert_eq!(stdout(&run(&["uncool", "codex"])), "codex: not resting\n");
+    assert_eq!(run(&["uncool", "nope"]).status.code(), Some(2));
+    let p = pick(&["--no-record"]);
+    assert_eq!(target(&p), "codex/gpt-6.1-sol");
+
+    // The first pick for a key binds it; the next keeps that account over the better ranked one.
+    let first = pick(&["--session-key", "s1"]);
+    assert_eq!(target(&first), "codex/gpt-6.1-sol");
+    let again = pick(&["--session-key", "s1"]);
+    assert!(
+        again["delegates"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .ends_with(" (affinity)"),
+        "{again}"
+    );
+    let bad = run(&["pick", "r", "--session-key", "", "--readings", &readings]);
+    assert_eq!(bad.status.code(), Some(2));
+}

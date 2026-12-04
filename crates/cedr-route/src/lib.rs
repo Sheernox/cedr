@@ -2,6 +2,7 @@
 //! much of each plan is left (docs/route.md). The library never starts an agent and never touches
 //! credentials; it reads a config and supplied readings, and records picks and verdicts locally.
 
+pub mod accounts;
 pub mod config;
 pub mod council;
 pub mod edit;

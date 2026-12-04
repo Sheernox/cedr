@@ -357,6 +357,8 @@ pub fn snapshot(session: &Session, sync: &Sync) -> Result<Value> {
     pools.truncate(SNAPSHOT_ROWS);
     for row in &mut pools {
         row.summary = clip(&row.summary, 256);
+        // A rest is this machine's own state and never leaves it (docs/route.md, Accounts).
+        row.cooling_until = None;
     }
     next.truncate(SNAPSHOT_ROWS);
     // The subscription each plan is signed in with, where a source names it (T3 Code does).

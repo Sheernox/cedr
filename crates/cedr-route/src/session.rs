@@ -6,6 +6,7 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+use crate::accounts::{self, Inputs};
 use crate::config::{self, Loaded};
 use crate::error::{Error, Result};
 use crate::machine::{self, Stale};
@@ -20,6 +21,8 @@ pub struct Session {
     pub warnings: Vec<String>,
     /// Plan harnesses whose expected reader this machine's file lacks (docs/route.md, Machine checks).
     pub stale: Vec<Stale>,
+    /// Cooldowns, session bindings and recent picks, read only when the config uses them.
+    pub accounts: Inputs,
 }
 
 /// Overrides an orchestrator or test supplies instead of the configured sources.
@@ -68,12 +71,19 @@ impl Session {
         if let Some(w) = crate::pick::stale_evaluation(&loaded.config, now) {
             warnings.push(w);
         }
+        let accounts = Inputs::load(
+            &loaded.config,
+            &crate::history::default_path(),
+            &accounts::state_path(),
+            now,
+        )?;
         Ok(Session {
             loaded,
             readings,
             now,
             warnings,
             stale,
+            accounts,
         })
     }
 
@@ -84,6 +94,7 @@ impl Session {
             readings: &self.readings,
             now: self.now,
             warnings: &self.warnings,
+            accounts: Some(&self.accounts),
         }
     }
 }

@@ -102,6 +102,9 @@ pub enum RouteCommand {
         /// Harness to skip (it just failed on a limit or capacity); repeatable
         #[arg(long)]
         avoid: Vec<String>,
+        /// Keep this session's picks on the account the first one chose, while `[accounts] affinity` allows
+        #[arg(long, value_name = "KEY")]
+        session_key: Option<String>,
         /// Pick a judge for the recorded draft pick P (this route must be the draft route's judge)
         #[arg(long, value_name = "P", conflicts_with = "escalates")]
         judges: Option<String>,
@@ -113,6 +116,11 @@ pub enum RouteCommand {
         format: PickFormat,
         #[command(flatten)]
         sources: SourceArgs,
+    },
+    /// End a harness's rest after `--avoid` early
+    Uncool {
+        /// A harness defined in the routes
+        harness: String,
     },
     /// Tag a model the user named, without routing
     Manual {
@@ -483,6 +491,24 @@ pub(crate) fn record(
     Ok(())
 }
 
+/// Records what a pick sets in the local account state: the rest of each avoided harness and the
+/// account a session key keeps (docs/route.md, Accounts). Shared so the CLI and MCP agree.
+pub(crate) fn settle_accounts(
+    session: &Session,
+    p: &Pick,
+    avoid: &[String],
+    key: Option<&str>,
+) -> Result<()> {
+    cedr_route::accounts::settle(
+        &session.loaded.config,
+        &cedr_route::accounts::state_path(),
+        p,
+        avoid,
+        key,
+        session.now,
+    )
+}
+
 /// CLI and MCP share normalization so neither can write a native session id to history.
 pub(crate) fn record_verdict(
     id: &str,
@@ -667,18 +693,27 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
             route,
             size,
             avoid,
+            session_key,
             judges,
             escalates,
             format,
             sources,
         } => {
+            if let Some(key) = &session_key {
+                cedr_route::accounts::check_session_key(key)?;
+            }
             let session = open(
                 config,
                 sources.readings.as_deref(),
                 sources.models.as_deref(),
             )?;
             crate::telemetry::count("route_routes", session.loaded.config.routes.len());
-            let mut p = session.context().pick(&route, size.into(), &avoid)?;
+            let mut p = session.context().pick_session(
+                &route,
+                size.into(),
+                &avoid,
+                session_key.as_deref(),
+            )?;
             history::link_pick(
                 &history::default_path(),
                 &session.loaded.config,
@@ -687,7 +722,35 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
                 escalates.as_deref(),
             )?;
             record(&p, size.into(), &sources, config)?;
+            if !sources.no_record {
+                settle_accounts(&session, &p, &avoid, session_key.as_deref())?;
+            }
             Ok(print_pick(&p, format))
+        }
+        RouteCommand::Uncool { harness } => {
+            let loaded = Session::config_only(config, &cwd()?)?;
+            if !loaded.config.harnesses.contains_key(&harness) {
+                return Err(Error::Usage(format!(
+                    "unknown harness {harness:?}; harnesses: {}",
+                    loaded
+                        .config
+                        .harnesses
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+            let was = cedr_route::accounts::uncool(
+                &cedr_route::accounts::state_path(),
+                &harness,
+                Utc::now(),
+            )?;
+            println!(
+                "{harness}: {}",
+                if was { "rest ended" } else { "not resting" }
+            );
+            Ok(ExitCode::SUCCESS)
         }
         RouteCommand::Manual {
             target,
@@ -719,7 +782,12 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
                         } else {
                             format!(" ({} models)", r.family)
                         };
-                        println!("{:8} {}{family}", r.state.as_str(), r.summary);
+                        let rest = r
+                            .cooling_until
+                            .as_deref()
+                            .map(|until| format!(" (cooling until {until})"))
+                            .unwrap_or_default();
+                        println!("{:8} {}{family}{rest}", r.state.as_str(), r.summary);
                     }
                 }
             }

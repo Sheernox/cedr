@@ -34,6 +34,8 @@ pub struct PickArgs {
     size: Option<String>,
     /// Harnesses to skip because they just failed on a limit or capacity
     avoid: Option<Vec<String>>,
+    /// A key for the calling session: with `[accounts] affinity` set, its picks stay on the account the first one chose
+    session: Option<String>,
     /// {"<harness>": [model ids]} the orchestrator offers, replacing the configured lists
     models: Option<Value>,
 }
@@ -550,10 +552,17 @@ impl RouteServer {
         let me = self.clone();
         blocking(move || {
             let size = Size::parse(a.size.as_deref().unwrap_or("medium"))?;
+            if let Some(key) = &a.session {
+                cedr_route::accounts::check_session_key(key)?;
+            }
             let session = me.session(a.models)?;
-            let mut p = session
-                .context()
-                .pick(&a.route, size, &a.avoid.unwrap_or_default())?;
+            let avoid = a.avoid.unwrap_or_default();
+            let mut p =
+                session
+                    .context()
+                    .pick_session(&a.route, size, &avoid, a.session.as_deref())?;
+            // A rest from `avoid` counts even when the pick then stops.
+            crate::route::settle_accounts(&session, &p, &avoid, a.session.as_deref())?;
             // A stop has no delegates, as kept work does; returned as an error, an agent following instructions
             // written before stops existed reports it instead of doing the work itself (docs/route.md, MCP tools).
             if p.stop {

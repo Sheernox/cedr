@@ -1,10 +1,13 @@
 //! The pick, manual tags, pool rows and route listings (docs/route.md, Pick and Route tag).
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::config::{Candidate, Config, Grant, LimitRow, Preview, Route};
+use crate::accounts::Inputs;
+use crate::config::{Candidate, Config, Grant, LimitRow, Preview, Route, Strategy};
 use crate::error::{Error, Result};
 use crate::pool::{Pool, State, pool, pool_with, resolve, round_pct, versions};
 use crate::readings::Readings;
@@ -108,6 +111,9 @@ pub struct Context<'a> {
     pub now: DateTime<Utc>,
     /// Copied into every pick so the caller cannot drop them.
     pub warnings: &'a [String],
+    /// This machine's cooldowns, session bindings and recent picks (docs/route.md, Accounts);
+    /// none behaves as an empty state.
+    pub accounts: Option<&'a Inputs>,
 }
 
 pub fn vendor(harness: &str) -> &str {
@@ -300,6 +306,18 @@ impl Context<'_> {
     /// plan. `self` ends the walk with the orchestrator keeping the work. A council takes every
     /// eligible member.
     pub fn pick(&self, route_id: &str, size: Size, avoid: &[String]) -> Result<Pick> {
+        self.pick_session(route_id, size, avoid, None)
+    }
+
+    /// `pick` for a session: with `[accounts] affinity` set, a key that picked recently keeps the
+    /// account it started on.
+    pub fn pick_session(
+        &self,
+        route_id: &str,
+        size: Size,
+        avoid: &[String],
+        session: Option<&str>,
+    ) -> Result<Pick> {
         let route = self.config.routes.get(route_id).ok_or_else(|| {
             let known: Vec<&str> = self.config.routes.keys().map(String::as_str).collect();
             Error::Usage(format!(
@@ -356,6 +374,10 @@ impl Context<'_> {
                     result.skipped.push(format!("{harness}=avoided"));
                     continue;
                 }
+                if let Some(why) = self.resting(harness) {
+                    result.skipped.push(format!("{harness}={why}"));
+                    continue;
+                }
                 let required = c.requires.as_deref().unwrap_or_default();
                 if let Some(g) = self.config.missing_grant(harness, required) {
                     result.skipped.push(format!("{harness}=ungranted:{g}"));
@@ -365,6 +387,10 @@ impl Context<'_> {
                     result.skipped.push(format!("{harness}=unresolved"));
                     continue;
                 };
+                if self.config.excludes(harness, name, &model) {
+                    result.skipped.push(format!("{harness}=excluded"));
+                    continue;
+                }
                 let limits = self.config.limits(Some(harness), Some(route));
                 let p = pool_with(
                     harness,
@@ -393,12 +419,13 @@ impl Context<'_> {
             if options.is_empty() {
                 continue;
             }
+            let notes = self.narrow(&mut options, session);
             options.sort_by(|a, b| {
                 let (ga, ua) = a.rank();
                 let (gb, ub) = b.rank();
                 ga.cmp(&gb).then(ua.total_cmp(&ub))
             });
-            let reason = if !result.skipped.is_empty() {
+            let mut reason = if !result.skipped.is_empty() {
                 format!("fallback:{}", result.skipped.join(","))
             } else if group.len() > 1 {
                 let others: Vec<String> = options[1..]
@@ -414,6 +441,9 @@ impl Context<'_> {
             } else {
                 "primary".to_string()
             };
+            if let Some(note) = notes.get(options[0].harness) {
+                reason.push_str(note);
+            }
             result.delegates.push(self.delegate(
                 route_id,
                 &options[0],
@@ -442,6 +472,131 @@ impl Context<'_> {
             });
         }
         Ok(result)
+    }
+
+    /// Why a harness sits out every pick regardless of model: paused in the config, or resting
+    /// after a pick named it in `avoid` (docs/route.md, Accounts).
+    fn resting(&self, harness: &str) -> Option<&'static str> {
+        if self.config.paused(harness) {
+            return Some("paused");
+        }
+        self.accounts
+            .is_some_and(|a| a.cooling_until(harness, self.now).is_some())
+            .then_some("cooling")
+    }
+
+    /// Narrows each account group's eligible harnesses to one, by the session's binding or else
+    /// the group's strategy, before the tier is ranked across groups. Returns the reason suffix
+    /// for each harness a narrowing chose.
+    fn narrow(&self, options: &mut Vec<Choice>, session: Option<&str>) -> BTreeMap<String, String> {
+        let empty = Inputs::default();
+        let inputs = self.accounts.unwrap_or(&empty);
+        let mut groups: Vec<&str> = Vec::new();
+        for o in options.iter() {
+            let group = self.config.group_of(o.harness);
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        let mut notes = BTreeMap::new();
+        for group in groups {
+            let mut members: Vec<&str> = Vec::new();
+            for o in options
+                .iter()
+                .filter(|o| self.config.group_of(o.harness) == group)
+            {
+                if !members.contains(&o.harness) {
+                    members.push(o.harness);
+                }
+            }
+            let bound = session
+                .and_then(|key| inputs.bound(key, group, self.now))
+                .filter(|h| members.contains(h));
+            let strategy = self.config.strategy_of(group);
+            let (keep, note) = match bound {
+                Some(h) => (h, " (affinity)".to_string()),
+                None if members.len() < 2 || strategy == Strategy::Balanced => continue,
+                None => (
+                    self.by_strategy(options, &members, strategy, inputs),
+                    format!(" ({} {group})", strategy.as_str()),
+                ),
+            };
+            let keep = keep.to_string();
+            options.retain(|o| self.config.group_of(o.harness) != group || o.harness == keep);
+            notes.insert(keep, note);
+        }
+        notes
+    }
+
+    /// The group's harness a strategy chooses; the best ranked when none is ready.
+    fn by_strategy<'c>(
+        &self,
+        options: &[Choice<'c>],
+        members: &[&'c str],
+        strategy: Strategy,
+        inputs: &Inputs,
+    ) -> &'c str {
+        let best = |h: &str| {
+            options
+                .iter()
+                .filter(|o| o.harness == h)
+                .map(|o| o.rank())
+                .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+                .expect("a member has a choice")
+        };
+        let ready: Vec<&str> = members
+            .iter()
+            .copied()
+            .filter(|h| {
+                options
+                    .iter()
+                    .any(|o| o.harness == *h && o.pool.state == State::Ready)
+            })
+            .collect();
+        let by_rank = |pool: &[&'c str]| {
+            pool.iter()
+                .copied()
+                .min_by(|a, b| {
+                    let (ga, ua) = best(a);
+                    let (gb, ub) = best(b);
+                    ga.cmp(&gb).then(ua.total_cmp(&ub))
+                })
+                .expect("pool is not empty")
+        };
+        if ready.is_empty() {
+            return by_rank(members);
+        }
+        let priority = |h: &str| self.config.harnesses.get(h).map_or(0, |h| h.priority);
+        match strategy {
+            Strategy::Balanced => by_rank(&ready),
+            Strategy::FillFirst => ready
+                .iter()
+                .copied()
+                .reduce(|top, h| if priority(h) > priority(top) { h } else { top })
+                .expect("ready is not empty"),
+            Strategy::RoundRobin => ready
+                .iter()
+                .copied()
+                .min_by_key(|h| inputs.last_pick(h))
+                .expect("ready is not empty"),
+            Strategy::Weighted => {
+                let share = |h: &str| {
+                    let weight = self.config.harnesses.get(h).map_or(1, |h| h.weight);
+                    inputs.picks_in_day(h, self.now) as f64 / weight as f64
+                };
+                let lowest = ready
+                    .iter()
+                    .map(|h| share(h))
+                    .min_by(f64::total_cmp)
+                    .expect("ready is not empty");
+                let tied: Vec<&str> = ready
+                    .iter()
+                    .copied()
+                    .filter(|h| share(h) == lowest)
+                    .collect();
+                by_rank(&tied)
+            }
+        }
     }
 
     /// A tag for a model the user named: no routing decision, but the same record of pool state.
@@ -577,6 +732,9 @@ impl Context<'_> {
         if avoid.iter().any(|a| a == harness) {
             return Err(format!("{harness}=avoided"));
         }
+        if let Some(why) = self.resting(harness) {
+            return Err(format!("{harness}={why}"));
+        }
         let required = c.requires.as_deref().unwrap_or_default();
         if let Some(g) = self.config.missing_grant(harness, required) {
             return Err(format!("{harness}=ungranted:{g}"));
@@ -584,6 +742,9 @@ impl Context<'_> {
         let (model, preview) = self
             .resolve_for(harness, name, size)
             .ok_or_else(|| format!("{harness}=unresolved"))?;
+        if self.config.excludes(harness, name, &model) {
+            return Err(format!("{harness}=excluded"));
+        }
         let limits = self.config.limits(Some(harness), Some(route));
         let p = pool_with(
             harness,
@@ -670,6 +831,7 @@ impl Context<'_> {
             readings: self.readings,
             now: self.now,
             warnings: self.warnings,
+            accounts: self.accounts,
         }
         .pick(route_id, size, avoid)
     }
@@ -818,6 +980,10 @@ impl Context<'_> {
                     state: p.state,
                     summary: p.summary,
                     usage: p.usage.map(|u| (u * 10.0).round() / 10.0),
+                    cooling_until: self
+                        .accounts
+                        .and_then(|a| a.cooling_until(harness, self.now))
+                        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
                 });
             }
         }
@@ -833,6 +999,9 @@ pub struct PoolRow {
     pub summary: String,
     #[serde(rename = "use")]
     pub usage: Option<f64>,
+    /// When the harness's rest after an `avoid` ends; written only while it is resting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cooling_until: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1041,6 +1210,7 @@ candidates = [{ target = "codex/sol" }]
             readings: r,
             now: now(),
             warnings: &[],
+            accounts: None,
         };
         let avoid: Vec<String> = avoid.iter().map(|s| s.to_string()).collect();
         ctx.pick(route, size, &avoid).unwrap()
@@ -1158,6 +1328,7 @@ candidates = [{ target = "codex/sol" }]
             readings: &r,
             now: now(),
             warnings: &[],
+            accounts: None,
         };
         let d = &ctx.manual("codex/gpt-6.1-sol", "max").unwrap().delegates[0];
         assert_eq!(d.effort, "xhigh");
@@ -1200,6 +1371,7 @@ candidates = [{ target = "codex/sol" }]
             readings: &r,
             now: now(),
             warnings: &[],
+            accounts: None,
         };
         assert_eq!(
             ctx.manual("codex/gpt-6-sol", "").unwrap().delegates[0].model,
@@ -1439,6 +1611,7 @@ weekly_out = 50
             readings: &readings,
             now: now(),
             warnings: &[],
+            accounts: None,
         };
         let pick = c.pick("review.council", Size::Large, &[]).unwrap();
         let chosen: Vec<&str> = pick.delegates.iter().map(|d| d.harness.as_str()).collect();
@@ -1490,6 +1663,7 @@ candidates = [
             readings: r,
             now: now(),
             warnings: &[],
+            accounts: None,
         };
         let c = ctx(&used);
         let reason = |route, size| c.pick(route, size, &[]).unwrap().reason;
@@ -1552,6 +1726,7 @@ candidates = [{ target = "a/sol" }]
             readings: &r,
             now: now(),
             warnings: &[],
+            accounts: None,
         };
         let v = ctx.show("r").unwrap();
         assert_eq!(v.picks[0].targets, ["a/gpt-6.1-sol"]);
@@ -1661,6 +1836,7 @@ candidates = [{ target = "a/sol" }]
             readings: &r,
             now: now(),
             warnings: &[],
+            accounts: None,
         };
         let plan = crate::council::plan_members(
             &ctx,
@@ -1711,6 +1887,7 @@ candidates = [{ target = "a/sol" }]
             readings: &r,
             now: now(),
             warnings: &[],
+            accounts: None,
         };
         let plan = crate::council::plan_members(
             &ctx,

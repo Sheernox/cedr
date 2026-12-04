@@ -175,6 +175,22 @@ pub fn record_pick(path: &Path, pick: &Pick, size: Size, now: DateTime<Utc>) -> 
     append(path, &records)
 }
 
+/// When each recorded pick was made and the harness it chose, for the account strategies that
+/// look at this machine's recent use (docs/route.md, Accounts).
+pub fn pick_times(path: &Path) -> Result<Vec<(DateTime<Utc>, String)>> {
+    Ok(read(path)?
+        .into_iter()
+        .filter_map(|r| match r {
+            Record::Pick { at, target, .. } => {
+                let at = DateTime::parse_from_rfc3339(&at).ok()?.with_timezone(&Utc);
+                let harness = target.split_once('/')?.0.to_owned();
+                Some((at, harness))
+            }
+            _ => None,
+        })
+        .collect())
+}
+
 /// Optional metadata written with a manual verdict.
 #[derive(Default)]
 pub struct VerdictDetails<'a> {
