@@ -2,6 +2,28 @@
 
 Every release of the `cedr` CLI, newest first. The GitHub release notes for a version are its entry here. The design contracts are [docs/route.md](docs/route.md) (Route and the MCP server), [docs/council.md](docs/council.md) (Council), [docs/design.md](docs/design.md) (Guard), [docs/sync.md](docs/sync.md) (Sync), [docs/monitor.md](docs/monitor.md) (Monitor), [docs/compare.md](docs/compare.md) (Compare), [docs/bench.md](docs/bench.md) (Bench), [docs/doctor.md](docs/doctor.md), [docs/update.md](docs/update.md) and [docs/telemetry.md](docs/telemetry.md); the user guides are at [cedr.dev/docs](https://cedr.dev/docs).
 
+## v0.20.1 (2026-12-05)
+
+<img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.20.1.png" alt="cedr v0.20.1: member seats" width="770">
+
+**v0.20.1** · 2 changes from 1 contributor
+
+### Highlights
+**A council member you name keeps its own seat's settings.** `cedr council plan --member <harness>/<model>` takes the `effort` and `requires` of the member's own candidate, even when an earlier seat lists that harness in its `share`. It falls back to a sharing seat only when the member has no candidate of its own.
+
+### Fixes
+- **Council members:** naming a plan that has its own seat and is also shared by another seat no longer skips a runnable member or drops its grant requirements.
+
+<details>
+<summary>Full changelog</summary>
+
+#### What's Changed
+* fix(council): keep a member's own seat settings over a sharing seat
+* chore(release): keep a named member's own seat settings in cedr 0.20.1
+
+**Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.20.0...v0.20.1
+</details>
+
 ## v0.20.0 (2026-12-04)
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.20.0.png" alt="cedr v0.20.0: shared seats" width="770">
