@@ -325,6 +325,9 @@ fn print_view(v: &pick::RouteView) {
         if let Some(t) = c.tier {
             line.push_str(&format!(" tier {t}"));
         }
+        if !c.share.is_empty() {
+            line.push_str(&format!(" shared with {}", c.share.join(",")));
+        }
         if let Some(sizes) = &c.sizes {
             let names: Vec<&str> = sizes.iter().map(|s| s.as_str()).collect();
             line.push_str(&format!(" only {}", names.join(",")));

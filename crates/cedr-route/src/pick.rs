@@ -726,6 +726,8 @@ impl Context<'_> {
         Ok(result)
     }
 
+    /// Fills one seat: its own plan, or with `share` the plan its account group's strategy and rank
+    /// choose among the eligible ones. Errs with every plan's reason when none can take it.
     fn council_delegate(
         &self,
         c: &Candidate,
@@ -734,7 +736,69 @@ impl Context<'_> {
         size: Size,
         avoid: &[String],
     ) -> std::result::Result<Delegate, String> {
-        let (harness, name) = c.target.split_once('/').expect("validated");
+        let (seat, name) = c.target.split_once('/').expect("validated");
+        let mut options = Vec::new();
+        let mut skipped = Vec::new();
+        for harness in std::iter::once(seat).chain(c.share.iter().flatten().map(String::as_str)) {
+            // A shared plan that another seat runs, or names as its own, on this model would review
+            // the change twice.
+            let model = self.resolve_for(harness, name, size).map(|(m, _)| m);
+            let seated = result
+                .delegates
+                .iter()
+                .any(|d| d.harness == harness && Some(&d.model) == model.as_ref());
+            let claimed = route.candidates.iter().any(|o| {
+                !std::ptr::eq(o, c)
+                    && o.target.split_once('/').is_some_and(|(oh, on)| {
+                        oh == harness && self.resolve_for(oh, on, size).map(|(m, _)| m) == model
+                    })
+            });
+            if harness != seat && model.is_some() && (seated || claimed) {
+                skipped.push(format!("{harness}=seated"));
+                continue;
+            }
+            match self.council_choice(c, harness, name, route, size, avoid) {
+                Ok(choice) => options.push(choice),
+                Err(why) => skipped.push(why),
+            }
+        }
+        if options.is_empty() {
+            return Err(skipped.join(","));
+        }
+        let notes = self.narrow(&mut options, None);
+        options.sort_by(|a, b| {
+            let (ga, ua) = a.rank();
+            let (gb, ub) = b.rank();
+            ga.cmp(&gb).then(ua.total_cmp(&ub))
+        });
+        let choice = &options[0];
+        let mut reason = if skipped.is_empty() {
+            "council".to_string()
+        } else {
+            format!("council:fallback:{}", skipped.join(","))
+        };
+        if let Some(note) = notes.get(choice.harness) {
+            reason.push_str(note);
+        }
+        self.delegate(
+            &result.route,
+            choice,
+            &reason,
+            result.orchestrator.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Whether `harness` can take seat `c` at this size, and as what.
+    fn council_choice<'c>(
+        &self,
+        c: &'c Candidate,
+        harness: &'c str,
+        name: &str,
+        route: &Route,
+        size: Size,
+        avoid: &[String],
+    ) -> std::result::Result<Choice<'c>, String> {
         if avoid.iter().any(|a| a == harness) {
             return Err(format!("{harness}=avoided"));
         }
@@ -763,7 +827,7 @@ impl Context<'_> {
         if !limits.takes(p.state, size) {
             return Err(format!("{harness}={}", p.state.as_str()));
         }
-        let choice = Choice {
+        Ok(Choice {
             harness,
             model,
             preview,
@@ -771,14 +835,7 @@ impl Context<'_> {
             requires: required,
             pool: p,
             api: self.is_api(harness),
-        };
-        self.delegate(
-            &result.route,
-            &choice,
-            "council",
-            result.orchestrator.as_deref(),
-        )
-        .map_err(|e| e.to_string())
+        })
     }
 
     /// Named members retain configured effort but have no spare replacements.
@@ -802,12 +859,14 @@ impl Context<'_> {
                 .ok_or_else(|| {
                     Error::Usage(format!("{target:?} is not <defined harness>/<model>"))
                 })?;
+            // A harness a seat shares with plans that seat, with its effort and grants.
             let (effort, requires) = route
                 .candidates
                 .iter()
                 .find(|c| {
                     c.target == *target
-                        || (c.target.starts_with(&format!("{h}/"))
+                        || ((c.target.starts_with(&format!("{h}/"))
+                            || c.share.iter().flatten().any(|s| s == h))
                             && self
                                 .resolve_for(
                                     h,
@@ -827,6 +886,7 @@ impl Context<'_> {
                     tier: None,
                     sizes: None,
                     spare: false,
+                    share: None,
                 });
             }
         }
@@ -887,6 +947,7 @@ impl Context<'_> {
             effort: c.effort.clone(),
             tier: c.tier,
             sizes: c.sizes.clone(),
+            share: c.share.clone().unwrap_or_default(),
             model: None,
             state: None,
             summary: None,
@@ -949,11 +1010,11 @@ impl Context<'_> {
     /// Each harness's shared windows, then one row per model window a route uses, whose state
     /// includes that window as a pick for its models would.
     pub fn pools(&self) -> Vec<PoolRow> {
-        let routed: Vec<&str> = self
+        let routed: Vec<String> = self
             .config
             .routes
             .values()
-            .flat_map(|r| r.candidates.iter().map(|c| c.target.as_str()))
+            .flat_map(|r| r.candidates.iter().flat_map(Candidate::targets))
             .collect();
         let mut rows = Vec::new();
         for harness in self.config.harnesses.keys() {
@@ -1046,6 +1107,8 @@ pub struct CandidateView {
     pub effort: String,
     pub tier: Option<i64>,
     pub sizes: Option<Vec<Size>>,
+    /// The plans that may take this council seat instead; empty when it names none.
+    pub share: Vec<String>,
     pub model: Option<String>,
     pub state: Option<State>,
     pub summary: Option<String>,
@@ -1869,6 +1932,90 @@ candidates = [{ target = "a/sol" }]
         assert!(plan.pick.warnings.iter().any(|w| w
             == "quorum 2 can be reached by codex alone; different vendors miss different things"));
     }
+
+    /// A council whose Claude seat may also go to a second Claude plan, `claude-2` at 10% weekly.
+    fn shared_seat(claude_week: f64) -> (Config, Readings) {
+        let (mut c, mut r) = setup(10.0, claude_week, true);
+        let mut second = c.harnesses["claude"].clone();
+        second.account = Some("claude".into());
+        c.harnesses.insert("claude-2".into(), second);
+        r.merge(&c, &json!({
+            "harnesses": [{"harness": "claude-2", "fetchedAt": "2026-10-29T01:59:00Z", "windows": [
+                {"id": "five_hour", "kind": "session", "percent": 5, "resetsAt": "2026-10-29T05:00:00Z"},
+                {"id": "seven_day", "kind": "weekly", "percent": 10, "resetsAt": "2026-11-02T00:00:00Z"}]}],
+            "models": {"claude-2": ["claude-opus-5-5"]}
+        }));
+        c.routes.get_mut("council").unwrap().candidates[1].share = Some(vec!["claude-2".into()]);
+        (c, r)
+    }
+
+    #[test]
+    fn a_shared_seat_goes_to_the_plan_its_group_chooses_and_falls_back_before_a_spare() {
+        let seat = |p: &Pick| {
+            let d = p
+                .delegates
+                .iter()
+                .find(|d| d.target.contains("opus"))
+                .expect("claude seat");
+            (d.harness.clone(), d.reason.clone())
+        };
+        // Both ready: balanced takes the less used plan.
+        let (mut c, r) = shared_seat(20.0);
+        let p = pick(&c, &r, "council", Size::Medium, &[]);
+        assert_eq!(seat(&p), ("claude-2".into(), "council".into()));
+        // A group strategy decides between ready plans, as on a route.
+        c.accounts.strategy = Strategy::FillFirst;
+        c.harnesses.get_mut("claude").unwrap().priority = 1;
+        let p = pick(&c, &r, "council", Size::Medium, &[]);
+        assert_eq!(
+            seat(&p),
+            ("claude".into(), "council (fill-first claude)".into())
+        );
+        // The main plan is out: the shared plan keeps the seat instead of leaving a vacancy.
+        let (c, r) = shared_seat(100.0);
+        let p = pick(&c, &r, "council", Size::Medium, &[]);
+        let (harness, reason) = seat(&p);
+        assert_eq!(harness, "claude-2");
+        assert!(reason.starts_with("council:fallback:claude="), "{reason}");
+        assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+        // A plan another seat names on the same model never takes this one too.
+        let (mut c2, r2) = shared_seat(100.0);
+        let mut own = c2.routes["council"].candidates[1].clone();
+        own.target = "claude-2/opus".into();
+        own.share = None;
+        c2.routes.get_mut("council").unwrap().candidates.push(own);
+        let p2 = pick(&c2, &r2, "council", Size::Medium, &[]);
+        let opus: Vec<&str> = p2
+            .delegates
+            .iter()
+            .filter(|d| d.target.contains("opus"))
+            .map(|d| d.harness.as_str())
+            .collect();
+        assert_eq!(opus, ["claude-2"], "{:?}", p2.skipped);
+        // Naming a shared plan keeps the seat's effort, as naming its own plan does.
+        let ctx = Context {
+            config: &c,
+            rules: "x",
+            readings: &r,
+            now: now(),
+            warnings: &[],
+            accounts: None,
+        };
+        let named = ctx
+            .council_members("council", Size::Medium, &[], &["claude-2/opus".into()])
+            .unwrap();
+        assert_eq!(named.delegates[0].effort, "high");
+        // No plan can take it: one vacancy naming every plan's reason.
+        let p = pick(&c, &r, "council", Size::Medium, &["claude-2"]);
+        assert!(p.delegates.iter().all(|d| !d.target.contains("opus")));
+        assert_eq!(p.skipped.len(), 1);
+        assert!(
+            p.skipped[0].ends_with(",claude-2=avoided"),
+            "{:?}",
+            p.skipped
+        );
+    }
+
     #[test]
     fn api_and_account_members_share_a_vendor_and_spares_pair_in_vacancy_order() {
         let (mut c, r) = setup(10.0, 20.0, true);

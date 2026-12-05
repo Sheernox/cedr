@@ -2,6 +2,32 @@
 
 Every release of the `cedr` CLI, newest first. The GitHub release notes for a version are its entry here. The design contracts are [docs/route.md](docs/route.md) (Route and the MCP server), [docs/council.md](docs/council.md) (Council), [docs/design.md](docs/design.md) (Guard), [docs/sync.md](docs/sync.md) (Sync), [docs/monitor.md](docs/monitor.md) (Monitor), [docs/compare.md](docs/compare.md) (Compare), [docs/bench.md](docs/bench.md) (Bench), [docs/doctor.md](docs/doctor.md), [docs/update.md](docs/update.md) and [docs/telemetry.md](docs/telemetry.md); the user guides are at [cedr.dev/docs](https://cedr.dev/docs).
 
+## v0.20.0 (2026-12-04)
+
+<img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.20.0.png" alt="cedr v0.20.0: shared seats" width="770">
+
+**v0.20.0** · 2 changes from 1 contributor
+
+### Highlights
+**A council seat can go to another plan of the same vendor.** A council member or spare may set `share = ["<harness>", ...]`, naming other plans in its harness's `account` group. The seat is filled by its own harness or one of those plans, chosen by the group's strategy and then by use, as on a route, so one plan that is out, paused, cooling or avoided no longer leaves a vacancy while another has room. The seat still asks the model once. Its reason is `council`, or `council:fallback:<plan>=<why>,...` when some plans could not take it. See [docs/council.md](docs/council.md), Shared seats.
+**Upgrade step:** update every machine that reads a file using `share` before saving it; older versions refuse the file and keep their last rules.
+
+### Features
+- **Route show:** each candidate in `cedr route show` JSON gains `share` (empty when unset), and text output adds `shared with <plans>`.
+- **Pools and doctor:** `cedr route pools` and `cedr doctor` count a shared plan's models as routed.
+- **Sync:** sync requests send `User-Agent: cedr/<version>`, so the app can leave out keys an older version cannot read.
+- **Council run:** `cedr council run` still seats only plans it can start headless; a shared plan without an adapter is skipped, so the seat falls back to one that has one.
+
+<details>
+<summary>Full changelog</summary>
+
+#### What's Changed
+* feat(council): share a council seat between plans of one account group
+* chore(release): shared council seats in cedr 0.20.0
+
+**Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.19.2...v0.20.0
+</details>
+
 ## v0.19.2 (2026-12-04)
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.19.2.png" alt="cedr v0.19.2: claude accounts" width="770">

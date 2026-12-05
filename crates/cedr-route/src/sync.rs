@@ -78,7 +78,10 @@ fn client(url: &str) -> Result<reqwest::blocking::Client> {
             attempt.error("refused a redirect to a URL that is not https://")
         }
     });
+    // The app serves shared routes an older cedr can read when the version is missing or older
+    // (docs/route.md, Sync, Pull).
     reqwest::blocking::Client::builder()
+        .user_agent(concat!("cedr/", env!("CARGO_PKG_VERSION")))
         .timeout(TIMEOUT)
         .redirect(policy)
         .build()

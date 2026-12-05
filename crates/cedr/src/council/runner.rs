@@ -106,7 +106,8 @@ pub(super) fn run(args: Args, config: Option<&Path>) -> Result<ExitCode> {
     for warning in plan.pick.warnings.iter().skip(session.warnings.len()) {
         eprintln!("cedr: {warning}");
     }
-    for reason in &plan.pick.skipped {
+    // A shared seat's plans are skipped together, as one comma-joined entry.
+    for reason in plan.pick.skipped.iter().flat_map(|r| r.split(',')) {
         match reason
             .strip_suffix("=avoided")
             .and_then(|name| unavailable.get_key_value(name))
