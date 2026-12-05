@@ -237,12 +237,15 @@ pub fn checks(root: &Path) -> Vec<Check> {
             // nothing (docs/route.md, Model resolution): a pick of them is a routing error, not a
             // fallback.
             readings.fill_models(c);
-            let targets: Vec<(&str, &str)> = c
+            let routed: Vec<String> = c
                 .routes
                 .values()
                 .filter(|r| r.enabled)
-                .flat_map(|r| r.candidates.iter())
-                .filter_map(|cand| cand.target.split_once('/'))
+                .flat_map(|r| r.candidates.iter().flat_map(|cand| cand.targets()))
+                .collect();
+            let targets: Vec<(&str, &str)> = routed
+                .iter()
+                .filter_map(|t| t.split_once('/'))
                 .filter(|(h, _)| !readings.absent.contains_key(*h))
                 .collect();
             let listed = |h: &str| readings.models.get(h).is_some_and(|m| !m.is_empty());

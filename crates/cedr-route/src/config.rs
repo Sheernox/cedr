@@ -712,11 +712,25 @@ pub struct Candidate {
     pub tier: Option<i64>,
     /// The work sizes this candidate takes; all of them when unset.
     pub sizes: Option<Vec<Size>>,
+    /// Council seats only: other plans of the target's account group that may take this seat with
+    /// the same model (docs/council.md, Shared seats).
+    pub share: Option<Vec<String>>,
 }
 
 impl Candidate {
     pub fn takes_size(&self, size: Size) -> bool {
         self.sizes.as_ref().is_none_or(|s| s.contains(&size))
+    }
+
+    /// Every `<harness>/<model>` this candidate can run: its target, then each shared plan's.
+    pub fn targets(&self) -> Vec<String> {
+        let mut out = vec![self.target.clone()];
+        if let Some((_, model)) = self.target.split_once('/') {
+            for h in self.share.iter().flatten() {
+                out.push(format!("{h}/{model}"));
+            }
+        }
+        out
     }
 }
 
@@ -743,6 +757,47 @@ impl Config {
             .get(harness)
             .and_then(|h| h.account.as_deref())
             .unwrap_or(harness)
+    }
+
+    /// A shared seat lists other plans of the seat's own account group, each once, on a council.
+    fn validate_share(
+        &self,
+        id: &str,
+        route: &Route,
+        c: &Candidate,
+        share: &[String],
+    ) -> std::result::Result<(), String> {
+        if !route.council || c.target == "self" {
+            return Err(format!(
+                "route {id}: share is for council members other than self"
+            ));
+        }
+        if share.is_empty() {
+            return Err(format!("route {id}: {} has an empty share", c.target));
+        }
+        let Some((seat, _)) = c.target.split_once('/') else {
+            // The target check that follows reports the malformed target.
+            return Ok(());
+        };
+        for (i, h) in share.iter().enumerate() {
+            if !self.harnesses.contains_key(h) {
+                return Err(format!(
+                    "route {id}: {} shares with unknown harness {h:?}",
+                    c.target
+                ));
+            }
+            if h == seat || share[..i].contains(h) {
+                return Err(format!("route {id}: {} names {h} more than once", c.target));
+            }
+            if self.group_of(h) != self.group_of(seat) {
+                return Err(format!(
+                    "route {id}: {} shares with {h}, which is not in account group {}",
+                    c.target,
+                    self.group_of(seat)
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn strategy_of(&self, group: &str) -> Strategy {
@@ -938,6 +993,9 @@ impl Config {
                         return Err(format!("route {id}: {} has empty sizes", c.target));
                     }
                     _ => {}
+                }
+                if let Some(share) = &c.share {
+                    self.validate_share(id, route, c, share)?;
                 }
                 if c.target == "self" {
                     if c.tier.is_some() {
@@ -1466,6 +1524,39 @@ mod tests {
         assert!(
             err.contains("not self or <defined harness>/<model>"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn a_council_seat_shares_only_with_other_plans_of_its_account_group() {
+        let base = "version = 1\n[harnesses.claude]\n[harnesses.claude-2]\naccount = \"claude\"\n[harnesses.codex]\n";
+        let council = |share: &str| {
+            format!(
+                "{base}[routes.r]\ncouncil = true\ncandidates = [{{ target = \"claude/opus\", share = {share} }}]\n"
+            )
+        };
+        let c = parse(&council("[\"claude-2\"]")).unwrap();
+        assert_eq!(
+            c.routes["r"].candidates[0].targets(),
+            ["claude/opus", "claude-2/opus"]
+        );
+        for (share, want) in [
+            ("[]", "empty share"),
+            ("[\"codex\"]", "not in account group claude"),
+            ("[\"claude-3\"]", "unknown harness"),
+            ("[\"claude-2\", \"claude-2\"]", "more than once"),
+            ("[\"claude\"]", "more than once"),
+        ] {
+            let err = parse(&council(share)).unwrap_err();
+            assert!(err.contains(want), "{share}: {err}");
+        }
+        let route = format!(
+            "{base}[routes.r]\ncandidates = [{{ target = \"claude/opus\", share = [\"claude-2\"] }}, {{ target = \"self\" }}]\n"
+        );
+        assert!(
+            parse(&route)
+                .unwrap_err()
+                .contains("share is for council members")
         );
     }
 
