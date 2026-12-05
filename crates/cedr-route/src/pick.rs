@@ -859,22 +859,24 @@ impl Context<'_> {
                 .ok_or_else(|| {
                     Error::Usage(format!("{target:?} is not <defined harness>/<model>"))
                 })?;
-            // A harness a seat shares with plans that seat, with its effort and grants.
+            // The harness's own seat wins; a seat that shares with it is the fallback, so
+            // the member keeps that seat's effort and grants.
+            let same_model = |c: &&Candidate| {
+                self.resolve_for(h, c.target.split_once('/').expect("validated").1, size)
+                    .zip(self.resolve_for(h, m, size))
+                    .is_some_and(|(a, b)| a.0 == b.0)
+            };
             let (effort, requires) = route
                 .candidates
                 .iter()
                 .find(|c| {
-                    c.target == *target
-                        || ((c.target.starts_with(&format!("{h}/"))
-                            || c.share.iter().flatten().any(|s| s == h))
-                            && self
-                                .resolve_for(
-                                    h,
-                                    c.target.split_once('/').expect("validated").1,
-                                    size,
-                                )
-                                .zip(self.resolve_for(h, m, size))
-                                .is_some_and(|(a, b)| a.0 == b.0))
+                    c.target == *target || (c.target.starts_with(&format!("{h}/")) && same_model(c))
+                })
+                .or_else(|| {
+                    route
+                        .candidates
+                        .iter()
+                        .find(|c| c.share.iter().flatten().any(|s| s == h) && same_model(c))
                 })
                 .map(|c| (c.effort.clone(), c.requires.clone()))
                 .unwrap_or_default();
@@ -2005,6 +2007,21 @@ candidates = [{ target = "a/sol" }]
             .council_members("council", Size::Medium, &[], &["claude-2/opus".into()])
             .unwrap();
         assert_eq!(named.delegates[0].effort, "high");
+        // A plan with its own seat keeps that seat's settings, even listed after a sharer.
+        let own = c2.routes.get_mut("council").unwrap().candidates.last_mut();
+        own.expect("own seat").effort = "low".into();
+        let ctx2 = Context {
+            config: &c2,
+            rules: "x",
+            readings: &r2,
+            now: now(),
+            warnings: &[],
+            accounts: None,
+        };
+        let named = ctx2
+            .council_members("council", Size::Medium, &[], &["claude-2/opus".into()])
+            .unwrap();
+        assert_eq!(named.delegates[0].effort, "low");
         // No plan can take it: one vacancy naming every plan's reason.
         let p = pick(&c, &r, "council", Size::Medium, &["claude-2"]);
         assert!(p.delegates.iter().all(|d| !d.target.contains("opus")));
