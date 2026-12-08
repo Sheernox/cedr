@@ -2,6 +2,30 @@
 
 Every release of the `cedr` CLI, newest first. The GitHub release notes for a version are its entry here. The design contracts are [docs/route.md](docs/route.md) (Route and the MCP server), [docs/council.md](docs/council.md) (Council), [docs/design.md](docs/design.md) (Guard), [docs/sync.md](docs/sync.md) (Sync), [docs/monitor.md](docs/monitor.md) (Monitor), [docs/compare.md](docs/compare.md) (Compare), [docs/bench.md](docs/bench.md) (Bench), [docs/doctor.md](docs/doctor.md), [docs/update.md](docs/update.md) and [docs/telemetry.md](docs/telemetry.md); the user guides are at [cedr.dev/docs](https://cedr.dev/docs).
 
+## v0.21.0 (2026-12-08)
+
+<img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.21.0.png" alt="cedr v0.21.0: live prices" width="770">
+
+**v0.21.0** · 3 changes from 1 contributor
+
+### Highlights
+**Model prices update without a release.** The first command that needs a price (Monitor reports, `cedr route stats`, Compare and Bench) fetches the price table from this repository's `main` branch at most once a day and caches it in `$XDG_CACHE_HOME/cedr/prices.json`. A fetch waits at most 3 seconds and is never retried in the same command. A table that fails validation, or a failed fetch, keeps the last good cache, and the table built into the binary is the fallback, so a price never fails a command. See [docs/monitor.md](docs/monitor.md), Price table updates.
+
+### Features
+- **Doctor:** `cedr doctor` adds `monitor.prices`, naming the table in use (fetched with its `checked` date and last fetch time, or built-in) and the last fetch error. Doctor itself never fetches.
+- **Opt-out:** set `CEDR_NO_PRICE_FETCH` to price with the built-in table only.
+
+<details>
+<summary>Full changelog</summary>
+
+#### What's Changed
+* feat(monitor): fetch the price table at runtime
+* fix(doctor): never fetch the price table while planning compare suites
+* chore(release): live price table updates in cedr 0.21.0
+
+**Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.20.1...v0.21.0
+</details>
+
 ## v0.20.1 (2026-12-05)
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.20.1.png" alt="cedr v0.20.1: member seats" width="770">
