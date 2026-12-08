@@ -610,6 +610,23 @@ fn doctor_reports_the_cap_in_force_and_any_suite_that_would_not_plan() {
     repo.program("agent", AGENT);
     repo.suite(&command_suite(1));
     assert_eq!(check("compare.suite").0, "warn", "the suite is unpriced");
+    // Planning a Codex suite prices its model, and doctor must not fetch the table for that.
+    repo.program("codex", "echo 1");
+    repo.suite(
+        "version = 1\n[baseline]\nharness = \"codex\"\nmodel = \"gpt-6.1-sol\"\n[candidate]\nharness = \"codex\"\nmodel = \"gpt-6.1-sol\"\neffort = \"high\"\n[[tasks]]\nid = \"t\"\nprompt = \"p\"\ntest = \"true\"\n",
+    );
+    let root = repo.root().display().to_string();
+    let out = repo
+        .cedr(&["doctor", &root, "--format", "json"])
+        .env("CEDR_NO_PRICE_FETCH", "0")
+        .env("CEDR_PRICES_URL", "http://127.0.0.1:9/prices.json")
+        .output()
+        .unwrap();
+    assert!(stdout_json(&out)["checks"].is_array());
+    assert!(
+        !repo.dir.path().join("cache/cedr/prices.json").exists(),
+        "doctor tried to fetch the price table"
+    );
 }
 
 #[test]

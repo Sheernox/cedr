@@ -233,16 +233,41 @@ pub fn set_loader(load: fn() -> Table) {
     let _ = LOADER.set(load);
 }
 
-/// The process's table, loaded once on first use.
+static EMBEDDED: OnceLock<Table> = OnceLock::new();
+thread_local! {
+    static NO_LOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn embedded_table() -> Table {
+    Table {
+        catalog: Catalog::embedded(),
+        source: Source::Embedded,
+        warning: None,
+    }
+}
+
+/// The process's table, loaded once on first use. Inside [`without_loading`], a table not yet
+/// loaded is the embedded one, and nothing is loaded.
 pub fn table() -> &'static Table {
+    if let Some(t) = TABLE.get() {
+        return t;
+    }
+    if NO_LOAD.with(|n| n.get()) {
+        return EMBEDDED.get_or_init(embedded_table);
+    }
     TABLE.get_or_init(|| match LOADER.get() {
         Some(load) => load(),
-        None => Table {
-            catalog: Catalog::embedded(),
-            source: Source::Embedded,
-            warning: None,
-        },
+        None => embedded_table(),
     })
+}
+
+/// Runs `f` with lookups that never run the loader, for diagnostics that must not reach the
+/// network: they use the table already loaded, else the embedded one.
+pub fn without_loading<T>(f: impl FnOnce() -> T) -> T {
+    let before = NO_LOAD.with(|n| n.replace(true));
+    let out = f();
+    NO_LOAD.with(|n| n.set(before));
+    out
 }
 
 /// The price of `model` from the process's table; see [`Catalog::price`].

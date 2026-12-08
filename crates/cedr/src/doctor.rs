@@ -135,7 +135,13 @@ fn grant_check(out: &mut Vec<Check>, loaded: &config::Loaded) {
     );
 }
 
+/// Doctor never fetches the price table: checks that price models (Compare's plan) use the table
+/// already loaded, else the embedded one.
 pub fn checks(root: &Path) -> Vec<Check> {
+    cedr_monitor::pricing::without_loading(|| checks_offline(root))
+}
+
+fn checks_offline(root: &Path) -> Vec<Check> {
     let mut out = vec![];
     add(
         &mut out,
