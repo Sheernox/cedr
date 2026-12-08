@@ -11,6 +11,7 @@ mod init;
 mod mcp;
 mod monitor;
 mod net;
+mod prices;
 mod push;
 mod route;
 mod route_init;
@@ -314,6 +315,7 @@ fn main() -> ExitCode {
             update::auto_start();
         }
     }
+    prices::install();
     let code = dispatch(cli.command);
     if !quiet {
         telemetry::record(&path, exit_number(&code), started.elapsed());

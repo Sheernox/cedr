@@ -386,3 +386,94 @@ fn limits_read_every_plan_the_routes_name_as_its_own_harness() {
     std::fs::write(d.path().join(".claude.json"), own).unwrap();
     assert_eq!(run("state-2"), expect(44.0));
 }
+#[test]
+fn reports_price_with_the_fetched_table_and_cache_it() {
+    use std::io::{Read, Write};
+    let d = tempfile::tempdir().unwrap();
+    let claude = d.path().join("claude/projects/p");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/monitor/claude.jsonl"
+        ),
+        claude.join("s.jsonl"),
+    )
+    .unwrap();
+    // One price row with every rate at 1000, so the fetched table visibly prices the report.
+    let table = r#"{"version":1,"checked":"2999-01-01","models":[{"match":"claude-opus-5-5","input":1000,"output":1000,"cacheRead":1000,"cacheWrite5m":1000,"cacheWrite1h":1000}]}"#;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/prices.json", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut buf = [0; 4096];
+        let _ = s.read(&mut buf).unwrap();
+        write!(
+            s,
+            "HTTP/1.1 200 OK\r\nETag: \"t1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{table}",
+            table.len()
+        )
+        .unwrap();
+    });
+    let cedr = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cedr"))
+            .args(args)
+            .env("HOME", d.path())
+            .env("XDG_STATE_HOME", d.path().join("state"))
+            .env("XDG_CACHE_HOME", d.path().join("cache"))
+            .env("XDG_CONFIG_HOME", d.path().join("config"))
+            .env("XDG_DATA_HOME", d.path().join("data"))
+            .env("CLAUDE_CONFIG_DIR", d.path().join("claude"))
+            .env("CODEX_HOME", d.path().join("codex"))
+            .env("COPILOT_HOME", d.path().join("copilot"))
+            .env("OPENCODE_DB", d.path().join("missing.db"))
+            .env("CEDR_NO_PRICE_FETCH", "0")
+            .env("CEDR_PRICES_URL", &url)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let report = || cedr(&["monitor", "--since", "2026-10-01", "--format", "json"]);
+    let tokens = |v: &serde_json::Value| {
+        [
+            "input",
+            "cacheWrite5m",
+            "cacheWrite1h",
+            "cacheRead",
+            "output",
+        ]
+        .iter()
+        .map(|k| v["totals"][k].as_i64().unwrap_or(0))
+        .sum::<i64>() as f64
+    };
+    let v = report();
+    server.join().unwrap();
+    let cost = v["totals"]["costUsd"].as_f64().unwrap();
+    assert!((cost - tokens(&v) / 1e6 * 1000.0).abs() < 1e-6, "{v}");
+    let cache: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(d.path().join("cache/cedr/prices.json")).unwrap())
+            .unwrap();
+    assert_eq!(cache["etag"], "\"t1\"");
+    // The cache is fresh, so the next report reads it without the server.
+    assert_eq!(report()["totals"]["costUsd"].as_f64(), Some(cost));
+    let doctor = cedr(&["doctor", "--format", "json"]);
+    let check = doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "monitor.prices")
+        .unwrap();
+    assert_eq!(check["state"], "ok");
+    assert!(
+        check["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("fetched table checked 2999-01-01"),
+        "{check}"
+    );
+}

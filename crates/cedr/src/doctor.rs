@@ -907,6 +907,8 @@ pub fn checks(root: &Path) -> Vec<Check> {
             "Run cedr guard lock",
         );
     }
+    let (state, message, fix) = crate::prices::doctor_status();
+    add(&mut out, "monitor.prices", state, message, fix);
     crate::compare::doctor_checks(root, |id, state, message, fix| {
         add(&mut out, id, state, message, fix)
     });
@@ -927,6 +929,7 @@ pub fn checks(root: &Path) -> Vec<Check> {
         "monitor.sources",
         "monitor.push",
         "monitor.schedule",
+        "monitor.prices",
         "sync.config",
         "sync.check",
         "sync.shadowed",

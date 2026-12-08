@@ -50,6 +50,7 @@ fn doctor_json_is_read_only_and_has_stable_checks() {
             "monitor.sources",
             "monitor.push",
             "monitor.schedule",
+            "monitor.prices",
             "sync.config",
             "sync.check",
             "sync.shadowed",
