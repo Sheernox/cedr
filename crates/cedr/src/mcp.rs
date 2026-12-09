@@ -816,7 +816,7 @@ impl RouteServer {
 
 #[tool_handler(
     name = "cedr",
-    instructions = "Cedr Route: call route_pick before delegating work, start the brief with the returned tag, and record route_verdict after checking the delegate's work."
+    instructions = "Cedr Route: before delegating work, call route_pick and start the brief with the returned tag. After checking the delegate's work, record its verdict once: route_verdict, or `cedr route verdict` if your own workflow already runs it."
 )]
 impl ServerHandler for RouteServer {}
 
