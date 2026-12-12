@@ -330,6 +330,9 @@ pub struct Orchestrator {
 pub struct Harness {
     #[serde(default)]
     pub grant_options: BTreeMap<Grant, BTreeMap<String, String>>,
+    /// Target options each mode adds, by mode name (docs/route.md, Modes).
+    #[serde(default)]
+    pub mode_options: BTreeMap<String, BTreeMap<String, OptionValue>>,
     #[serde(default)]
     pub expect: Vec<String>,
     pub effort_option: Option<String>,
@@ -365,6 +368,32 @@ pub struct Harness {
     /// Model families or ids this account never takes.
     #[serde(default)]
     pub exclude_models: Vec<String>,
+}
+
+/// A T3 target option value a mode sets: a switch or a choice.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum OptionValue {
+    Switch(bool),
+    Choice(String),
+}
+
+impl OptionValue {
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            OptionValue::Switch(b) => serde_json::Value::Bool(*b),
+            OptionValue::Choice(s) => serde_json::Value::String(s.clone()),
+        }
+    }
+}
+
+/// A mode name: lowercase letters, digits and `-`, starting with a letter.
+pub fn valid_mode_name(name: &str) -> bool {
+    name.len() <= 32
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 fn enabled_by_default() -> bool {
@@ -709,6 +738,8 @@ pub struct Candidate {
     pub target: String,
     #[serde(default)]
     pub effort: String,
+    /// Modes the pick turns on, each from the harness's `mode_options` (docs/route.md, Modes).
+    pub modes: Option<Vec<String>>,
     pub tier: Option<i64>,
     /// The work sizes this candidate takes; all of them when unset.
     pub sizes: Option<Vec<Size>>,
@@ -875,6 +906,37 @@ impl Config {
         Ok(config)
     }
 
+    /// A candidate's modes: nonempty, not on self, no repeats, each one its harness defines.
+    fn validate_modes(
+        &self,
+        id: &str,
+        c: &Candidate,
+        modes: &[String],
+    ) -> std::result::Result<(), String> {
+        let harness = c.target.split_once('/').map(|(h, _)| h);
+        if modes.is_empty() || harness.is_none() {
+            return Err(format!(
+                "route {id}: {} modes must be nonempty and are not allowed on self",
+                c.target
+            ));
+        }
+        for (i, m) in modes.iter().enumerate() {
+            if modes[..i].contains(m) {
+                return Err(format!("route {id}: {} names mode {m:?} twice", c.target));
+            }
+            let defined = harness
+                .and_then(|h| self.harnesses.get(h))
+                .is_some_and(|h| h.mode_options.contains_key(m));
+            if !defined {
+                return Err(format!(
+                    "route {id}: {} names mode {m:?}, which its harness's mode_options does not define",
+                    c.target
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn validate(&self, check_readers: bool) -> std::result::Result<(), String> {
         if self.version != CONFIG_VERSION {
             return Err(format!(
@@ -980,6 +1042,9 @@ impl Config {
                         c.target
                     ));
                 }
+                if let Some(modes) = &c.modes {
+                    self.validate_modes(id, c, modes)?;
+                }
                 if c.spare && (!route.council || c.target == "self") {
                     return Err(format!(
                         "route {id}: spare requires a council member other than self"
@@ -1013,6 +1078,15 @@ impl Config {
                             c.target
                         ));
                     }
+                }
+            }
+        }
+        for (id, h) in &self.harnesses {
+            for (mode, options) in &h.mode_options {
+                if !valid_mode_name(mode) || options.is_empty() {
+                    return Err(format!(
+                        "harnesses.{id}.mode_options.{mode} needs a name of lowercase letters, digits and - and at least one option"
+                    ));
                 }
             }
         }
@@ -1782,6 +1856,30 @@ mod tests {
             assert!(parse(&format!("{base}{rule}")).is_err(), "{rule}");
         }
         assert!(parse("version=1\n[machine.grants]\na=['typo']").is_err());
+    }
+
+    #[test]
+    fn modes_must_be_defined_by_the_targets_harness() {
+        let file = |options: &str, modes: &str| {
+            format!(
+                "version=1\n[harnesses.a]\nmode_options={{{options}}}\n[harnesses.b]\n[routes.r]\ncandidates=[{modes}]"
+            )
+        };
+        let ok = "deep={deep=true}, wide={tier='wide'}";
+        assert!(parse(&file(ok, "{target='a/m',modes=['deep','wide']}")).is_ok());
+        for (options, modes, why) in [
+            (ok, "{target='a/m',modes=[]}", "nonempty"),
+            (ok, "{target='self',modes=['deep']}", "not allowed on self"),
+            (ok, "{target='a/m',modes=['deep','deep']}", "twice"),
+            (ok, "{target='a/m',modes=['tall']}", "does not define"),
+            (ok, "{target='b/m',modes=['deep']}", "does not define"),
+            ("Deep={deep=true}", "{target='a/m'}", "lowercase"),
+            ("deep={}", "{target='a/m'}", "at least one option"),
+        ] {
+            let err = parse(&file(options, modes)).unwrap_err();
+            assert!(err.contains(why), "{modes}: {err}");
+        }
+        assert!(parse(&file("deep={deep=1}", "{target='a/m'}")).is_err());
     }
 
     #[test]

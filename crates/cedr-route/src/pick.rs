@@ -54,6 +54,8 @@ pub struct T3Target {
 #[derive(Debug, Clone, Serialize)]
 pub struct Delegate {
     pub requires: Vec<Grant>,
+    /// The modes the target turns on: those asked for that the harness and model offer.
+    pub modes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spare_for: Option<String>,
     pub id: String,
@@ -143,6 +145,8 @@ pub fn new_id() -> String {
 /// An eligible candidate in a tier, with its resolved model and pool.
 struct Choice<'a> {
     requires: &'a [Grant],
+    /// Modes the candidate asks for (docs/route.md, Modes).
+    modes: &'a [String],
     harness: &'a str,
     model: String,
     /// `model` is a version the last evaluation did not list.
@@ -234,11 +238,6 @@ impl Context<'_> {
             .or(offered.map(|o| o.option.as_str()));
         let id = new_id();
         let target = format!("{harness}/{model}");
-        let effort_part = if effort.is_empty() {
-            String::new()
-        } else {
-            format!(" {effort}")
-        };
         let orch_part = orch.map(|o| format!("; {o}")).unwrap_or_default();
         let mut reason = reason.to_string();
         if c.preview {
@@ -251,14 +250,46 @@ impl Context<'_> {
         if let Some(opt) = effort_option.filter(|_| !effort.is_empty()) {
             options.insert(opt.to_string(), Value::String(effort.to_string()));
         }
+        // A mode turns on when the harness defines it and the model offers every option it sets;
+        // a model no source lists options for is taken to offer them (docs/route.md, Modes).
+        let listed = self
+            .readings
+            .options
+            .get(harness)
+            .and_then(|m| m.get(model));
+        let mut modes = Vec::new();
+        for mode in c.modes {
+            let set = h
+                .mode_options
+                .get(mode)
+                .filter(|set| listed.is_none_or(|ids| set.keys().all(|k| ids.contains(k))));
+            match set {
+                Some(set) => {
+                    for (k, v) in set {
+                        options.insert(k.clone(), v.to_json());
+                    }
+                    modes.push(mode.clone());
+                }
+                None => reason.push_str(&format!(" ({mode} not offered)")),
+            }
+        }
         // A granted pick runs under the vendor's access program, as the harness names it (docs/route.md, Grants).
         for g in c.requires {
             for (k, v) in h.grant_options.get(g).into_iter().flatten() {
                 options.insert(k.clone(), Value::String(v.clone()));
             }
         }
+        let mut effort_part = if effort.is_empty() {
+            String::new()
+        } else {
+            format!(" {effort}")
+        };
+        for m in &modes {
+            effort_part.push_str(&format!(" +{m}"));
+        }
         Ok(Delegate {
             requires: c.requires.to_vec(),
+            modes,
             spare_for: None,
             tag: format!(
                 "[route {route} -> {target}{effort_part} | {reason} | {}{orch_part} | rules {} | pick {id}]",
@@ -408,6 +439,7 @@ impl Context<'_> {
                 if limits.takes(p.state, size) {
                     options.push(Choice {
                         requires: required,
+                        modes: c.modes.as_deref().unwrap_or_default(),
                         harness,
                         model,
                         preview,
@@ -633,6 +665,7 @@ impl Context<'_> {
         let choice = Choice {
             harness,
             requires: &[],
+            modes: &[],
             pool: pool(harness, &model, self.readings, self.config, self.now),
             model,
             preview: false,
@@ -833,6 +866,7 @@ impl Context<'_> {
             preview,
             effort: &c.effort,
             requires: required,
+            modes: c.modes.as_deref().unwrap_or_default(),
             pool: p,
             api: self.is_api(harness),
         })
@@ -860,13 +894,13 @@ impl Context<'_> {
                     Error::Usage(format!("{target:?} is not <defined harness>/<model>"))
                 })?;
             // The harness's own seat wins; a seat that shares with it is the fallback, so
-            // the member keeps that seat's effort and grants.
+            // the member keeps that seat's effort, grants and modes.
             let same_model = |c: &&Candidate| {
                 self.resolve_for(h, c.target.split_once('/').expect("validated").1, size)
                     .zip(self.resolve_for(h, m, size))
                     .is_some_and(|(a, b)| a.0 == b.0)
             };
-            let (effort, requires) = route
+            let (effort, requires, modes) = route
                 .candidates
                 .iter()
                 .find(|c| {
@@ -878,13 +912,14 @@ impl Context<'_> {
                         .iter()
                         .find(|c| c.share.iter().flatten().any(|s| s == h) && same_model(c))
                 })
-                .map(|c| (c.effort.clone(), c.requires.clone()))
+                .map(|c| (c.effort.clone(), c.requires.clone(), c.modes.clone()))
                 .unwrap_or_default();
             if !candidates.iter().any(|c: &Candidate| c.target == *target) {
                 candidates.push(Candidate {
                     target: target.clone(),
                     effort,
                     requires,
+                    modes,
                     tier: None,
                     sizes: None,
                     spare: false,
@@ -947,6 +982,7 @@ impl Context<'_> {
             granted: true,
             target: c.target.clone(),
             effort: c.effort.clone(),
+            modes: c.modes.clone().unwrap_or_default(),
             tier: c.tier,
             sizes: c.sizes.clone(),
             share: c.share.clone().unwrap_or_default(),
@@ -1107,6 +1143,8 @@ pub struct CandidateView {
     pub granted: bool,
     pub target: String,
     pub effort: String,
+    /// The modes it asks for; empty when it names none.
+    pub modes: Vec<String>,
     pub tier: Option<i64>,
     pub sizes: Option<Vec<Size>>,
     /// The plans that may take this council seat instead; empty when it names none.
@@ -1430,6 +1468,55 @@ candidates = [{ target = "codex/sol" }]
         assert_eq!(
             ctx.manual("codex/gpt-6-sol", "max").unwrap().delegates[0].effort,
             "max"
+        );
+    }
+
+    #[test]
+    fn a_mode_turns_on_only_where_the_model_offers_its_options() {
+        let text = CONFIG.replace(
+            "t3 = \"claudeAgent\"\n",
+            "t3 = \"claudeAgent\"\nmode_options = { ultracode = { ultracode = true } }\n",
+        ) + "[routes.deep]\ncandidates = [{ target = \"claude/opus\", effort = \"max\", modes = [\"ultracode\"] }]\n";
+        let config = Config::parse(&text, Path::new("t.toml")).unwrap();
+        let (_, base) = setup(10.0, 20.0, true);
+        let delegate =
+            |r: &Readings| pick(&config, r, "deep", Size::Medium, &[]).delegates[0].clone();
+
+        // No source lists the model's options, so the mode is taken as offered.
+        let d = delegate(&base);
+        assert_eq!(d.modes, ["ultracode"]);
+        assert_eq!(
+            d.t3.options,
+            json!({"effort": "max", "ultracode": true})
+                .as_object()
+                .cloned()
+                .unwrap()
+        );
+        assert!(
+            d.tag.contains("-> claude/claude-opus-5-5 max +ultracode |"),
+            "{}",
+            d.tag
+        );
+
+        let mut offered = base.clone();
+        offered.merge(&config, &json!({"options": {"claude": {"claude-opus-5-5": ["effort", "ultracode", "fastMode"]}}}));
+        assert_eq!(delegate(&offered).modes, ["ultracode"]);
+
+        let mut lacking = base.clone();
+        lacking.merge(
+            &config,
+            &json!({"options": {"claude": {"claude-opus-5-5": ["effort"]}}}),
+        );
+        let d = delegate(&lacking);
+        assert!(d.modes.is_empty());
+        assert_eq!(
+            d.t3.options,
+            json!({"effort": "max"}).as_object().cloned().unwrap()
+        );
+        assert!(
+            d.reason.ends_with("(ultracode not offered)"),
+            "{}",
+            d.reason
         );
     }
 

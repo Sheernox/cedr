@@ -197,6 +197,9 @@ pub enum RouteCommand {
         /// Only this work, e.g. small,medium
         #[arg(long, value_enum, value_delimiter = ',')]
         sizes: Vec<SizeArg>,
+        /// Modes the harness defines, e.g. ultracode; an empty value removes them
+        #[arg(long, value_delimiter = ',')]
+        modes: Option<Vec<String>>,
         /// Position in the route, from 1; default before a final self, or last
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         at: Option<u32>,
@@ -903,6 +906,7 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
             effort,
             tier,
             sizes,
+            modes,
             at,
         } => {
             let new = edit::CandidateEdit {
@@ -910,6 +914,7 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
                 effort: effort.as_deref(),
                 tier,
                 sizes: (!sizes.is_empty()).then(|| sizes.into_iter().map(Size::from).collect()),
+                modes: modes.map(|m| m.into_iter().filter(|m| !m.is_empty()).collect()),
                 at: at.map(|n| n as usize - 1),
             };
             let change = format!("{route} has candidate {target}");

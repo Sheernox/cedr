@@ -56,6 +56,7 @@ billing = "plan"          # plan (limit windows) | api (a key billed per token: 
 command = "claude"        # optional: the program this harness runs; absent on a machine without it (see Machine checks)
 reader = "claude-statusline"  # optional: the built-in reader its plan usage should come from (see Machine checks)
 grant_options = {}        # optional: target options a granted pick adds, per grant (see Grants)
+mode_options = { ultracode = { ultracode = true } }   # optional: target options each mode adds (see Modes)
 account = "claude"        # optional: the account group it belongs to; default its own id (see Accounts)
 enabled = true            # false pauses it: every pick and council skips it as `<harness>=paused`
 priority = 0              # higher is used first under fill-first; any integer, default 0
@@ -113,6 +114,7 @@ council = false           # true: every eligible candidate, not one
 candidates = [
   { target = "codex/sol", effort = "high", tier = 1 },
   { target = "claude/sonnet", effort = "high", tier = 1 },
+  { target = "claude/opus", effort = "max", modes = ["ultracode"] },   # modes: from the harness's mode_options
   { target = "self" },
 ]
 
@@ -163,11 +165,12 @@ A JSON document from each source:
   ],
   "models": {"codex": ["gpt-6.1-sol", "gpt-6-luna"]},
   "efforts": {"codex": {"gpt-6.1-sol": {"option": "reasoningEffort", "values": ["low", "medium", "high", "xhigh"]}}},
+  "options": {"codex": {"gpt-6.1-sol": ["reasoningEffort", "serviceTier"]}},
   "plans": {"codex": "ChatGPT Pro"}
 }
 ```
 
-- `efforts` (optional) gives each model's effort option: its option id and the values it offers (see Model options). `plans` (optional) names the subscription a plan harness is signed in with, at most 64 characters, sent in the machine snapshot. For both, the first source to name a model (or a harness) wins.
+- `efforts` (optional) gives each model's effort option: its option id and the values it offers (see Model options). `options` (optional) lists each model's option ids, which decide the modes it takes (see Modes). `plans` (optional) names the subscription a plan harness is signed in with, at most 64 characters, sent in the machine snapshot. For each, the first source to name a model (or a harness) wins.
 
 - `providers` is accepted for `harnesses` and `provider` for `harness`, so feeds that name the plan's provider work unchanged. A name matches a harness by id or alias.
 - A window id may carry an `@account` suffix; matching uses the part before `@`. `kind` is `session` or `weekly`. An optional `model` names the family the window is limited to (see Pool state), and an optional `fetchedAt` when the window was read earlier than its entry; such a window is unknown once that is older than `fresh_seconds`.
@@ -238,7 +241,7 @@ Vendors gate cyber capability by account: the same model may take security work 
 
 - **Candidates**: a candidate with `requires` is eligible only when its harness holds every grant listed. Otherwise it is skipped as `<harness>=ungranted:<grant>` (the first missing grant, in the order listed), before its pool state is read, and it counts as skipped for the reason and `fallback`.
 - **Routes**: a route with `requires` gates `self`. When the walk reaches `self`, or ends with no delegate, and the orchestrator's harness (see Route tag) lacks a listed grant, or no orchestrator is set, the work is neither delegated nor kept: the pick stops with reason `no granted delegate: <skipped>`, `"stop": true`, `"delegates": []`, and exit 4. The orchestrator should tell the user and wait, not attempt the work. A route without `requires` never stops.
-- **Options**: when a pick's delegate has `requires`, the harness's `grant_options` for each required grant (in order, later keys winning) are merged into its T3 target's `options`, after effort. A Codex harness uses `grant_options = { "cyber.defense" = { cyberAccessProgram = "daybreak_blue" }, "cyber.offense" = { cyberAccessProgram = "daybreak_red" } }`, the access programs Codex's `--cyber-access-program` takes; harnesses whose access follows the account need none.
+- **Options**: when a pick's delegate has `requires`, the harness's `grant_options` for each required grant (in order, later keys winning) are merged into its T3 target's `options`, after effort and modes. A Codex harness uses `grant_options = { "cyber.defense" = { cyberAccessProgram = "daybreak_blue" }, "cyber.offense" = { cyberAccessProgram = "daybreak_red" } }`, the access programs Codex's `--cyber-access-program` takes; harnesses whose access follows the account need none.
 - **Refusals**: a delegate whose work a vendor's safeguards declined or rerouted to another model gets the verdict `refused` (see History and verdicts). Re-pick only among granted candidates; a refusal is not a reason to try an ungranted model with the same request.
 
 `cedr route grants [--format text|json]` lists each harness's grants: text `<harness> <grant>, <grant>` (or `<harness> none`), JSON `[{"harness", "grants"}]` for every defined harness, sorted by harness. `cedr route grant <harness> <grant>` and `cedr route revoke <harness> <grant>` edit `[machine] grants` in the trusted user file (never a repository file, and also when `[sync] routes = "org"`, since grants are the machine's), keeping its comments and layout, and print `<path>: <harness> <granted|revoked> <grant>`. Granting a grant already held, or revoking one not held, changes nothing and exits 0. An unknown grant or harness exits 2.
@@ -274,9 +277,20 @@ An id the readings list for the harness is kept as named. Otherwise the name is 
 
 When the readings list a model's effort option (`efforts`; the `t3` reader takes them from T3 Code), a pick uses it:
 
-- An effort the model does not offer becomes the highest it offers below it, on the ladder `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `ultrathink`, or else the lowest it offers; an effort off the ladder is kept. The delegate's `effort`, its tag and its T3 target carry the effort used, and its reason gains ` (<effort asked> not offered)`.
+- An effort the model does not offer becomes the highest it offers below it, on the ladder `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `ultrathink`, `persistent`, or else the lowest it offers; an effort off the ladder is kept. The delegate's `effort`, its tag and its T3 target carry the effort used, and its reason gains ` (<effort asked> not offered)`.
 - The T3 target's option id is the harness's `effort_option`, or with none set, the model's own (so a harness whose routes name none still gets its effort through T3 Code).
 - A model no source lists efforts for keeps the effort as given.
+
+The top of the ladder holds efforts that change how long a model works rather than how hard it thinks: Claude's `ultrathink` and Codex's `persistent`, which works on one request for hours. A route names them like any other effort; a model without one falls to the highest effort it offers below it.
+
+## Modes
+
+A mode turns on a capability a vendor offers as a switch beside effort, such as Claude's Ultracode, which runs the work as multi-agent orchestration. A harness defines each mode it takes in `mode_options`: the mode name (lowercase letters, digits and `-`, starting with a letter, at most 32 characters) and the T3 target options it sets, each a boolean or a string. A candidate asks for modes with `modes = ["<mode>", ...]`.
+
+- **Validation**: `modes` must be nonempty, is not allowed on `self`, names no mode twice, and names only modes its target's harness defines; a `mode_options` entry needs a valid name and at least one option.
+- **Picks**: a delegate takes each mode its harness defines when the model offers every option the mode sets. The readings' `options` say what a model offers (the `t3` reader takes them from T3 Code); a model no source lists options for is taken to offer them. A mode the harness lacks (a shared seat on another plan) or the model lacks is dropped, and the reason gains ` (<mode> not offered)`. The options merge into the T3 target after effort and before grant options; the delegate's `modes` lists the modes taken, and its tag shows each as ` +<mode>` after the effort.
+- **Councils**: a member keeps its seat's modes, as it keeps its effort.
+- `cedr route add --modes <mode>,<mode>` sets a candidate's modes; `--modes ''` removes them. `cedr route manual` takes no modes.
 
 ## Preview versions
 
@@ -386,7 +400,7 @@ All take `--config PATH`; picks also take `--readings`, `--models`, `--no-record
 | `cedr route show <route> [--readings F] [--models F] [--format text\|json]` | What the route would pick at each size right now, and each candidate's model, state, sizes taken and thresholds; records nothing |
 | `cedr route models [--readings F] [--models F] [--format text\|json]` | The model ids each harness offers, for use in targets |
 | `cedr route thresholds [--harness H] [--route R] [--set KEY=VALUE]... [--unset KEY]... [--format text\|json]` | Without `--set` or `--unset`, print the thresholds for that scope and which layer each comes from; with them, edit that layer (see Editing) |
-| `cedr route add <route> <target> [--effort E] [--tier N] [--sizes S,S] [--at N]` | Add a candidate, or update the one with that target (see Editing) |
+| `cedr route add <route> <target> [--effort E] [--tier N] [--sizes S,S] [--modes M,M] [--at N]` | Add a candidate, or update the one with that target (see Editing) |
 | `cedr route remove <route> <target>` | Remove a candidate |
 | `cedr route enable <route>`, `cedr route disable <route>` | Turn a route on or off |
 | `cedr route grants [--format text\|json]` | Each harness's grants on this machine (see Grants) |
@@ -401,7 +415,7 @@ All take `--config PATH`; picks also take `--readings`, `--models`, `--no-record
 
 Text output of a pick: the tag, then `  <harness>/<model> role=<role>`, then `  brief starts: <prefix>` when set. A cascade route adds, after its delegates, `  cascade: judge <judge route>, escalate <escalate route or self>`. `t3` output is for orchestrators that start work through T3 Code's `delegate_task`: the tag, `  delegate_task role=<role> target=<json>` with `{"providerInstanceId", "model", "options"}` where options is `{<effort_option>: <effort>}` or `{}`, then the prefix line, then the cascade line. When the work is kept: `keep: <route> (<reason>); <orchestrator summary>` and exit 1. When the pick stops: `stop: <route> (<reason>); ask the user before doing this work` and exit 4. A council with skipped members adds `absent (report, never substitute): <skipped>`. Warnings (stale evaluation, readings failures) go to stderr, and `cedr mcp` writes them to its stderr as well.
 
-`route show` JSON is `{"id", "work", "enabled", "council", "role", "rules", "picks", "candidates"}`. `picks` has one `{"size", "targets", "reason"}` per size: the targets a pick would choose and its reason (a delegate's, or why the work is kept). The route object adds `"requires"` (a list, empty when unset). Each candidate is `{"target", "effort", "tier", "sizes", "share", "requires", "granted", "model", "state", "summary", "takes", "thresholds"}`, where `share` lists the plans that may take a council seat (empty when unset), `requires` is the candidate's list and `granted` whether this machine holds all of it (true when the list is empty), and: `model`, `state` and `summary` are what a `medium` pick sees, null for `self` or an unresolved model; `takes` lists the sizes it would accept now; `thresholds` is the rows described next, empty for `self`. `route thresholds` JSON is those rows: `[{"key", "value", "from"}]`, where `from` is `route harness`, `route`, `harness`, `thresholds` or `default`. `route models` JSON is `[{"harness", "models"}]`.
+`route show` JSON is `{"id", "work", "enabled", "council", "role", "rules", "picks", "candidates"}`. `picks` has one `{"size", "targets", "reason"}` per size: the targets a pick would choose and its reason (a delegate's, or why the work is kept). The route object adds `"requires"` (a list, empty when unset). Each candidate is `{"target", "effort", "modes", "tier", "sizes", "share", "requires", "granted", "model", "state", "summary", "takes", "thresholds"}`, where `modes` lists the modes it asks for and `share` the plans that may take a council seat (each empty when unset), `requires` is the candidate's list and `granted` whether this machine holds all of it (true when the list is empty), and: `model`, `state` and `summary` are what a `medium` pick sees, null for `self` or an unresolved model; `takes` lists the sizes it would accept now; `thresholds` is the rows described next, empty for `self`. `route thresholds` JSON is those rows: `[{"key", "value", "from"}]`, where `from` is `route harness`, `route`, `harness`, `thresholds` or `default`. `route models` JSON is `[{"harness", "models"}]`.
 
 JSON output of a pick:
 
@@ -413,7 +427,7 @@ JSON output of a pick:
  "skipped": [], "reason": null, "stop": false, "cascade": null, "warnings": []}
 ```
 
-Each delegate also has `"requires"` (its candidate's list, empty when unset), and its `t3.options` carries any `grant_options` (see Grants). `stop` is true only for the stop in Grants, where `reason` says why and `delegates` is empty.
+Each delegate also has `"requires"` (its candidate's list, empty when unset) and `"modes"` (the modes it takes, see Modes), and its `t3.options` carries those modes' `mode_options` and any `grant_options` (see Grants). `stop` is true only for the stop in Grants, where `reason` says why and `delegates` is empty.
 
 `cascade` is `{"judge": "<route>", "escalate": "<route>" | null}` on a cascade route (null escalate: the orchestrator takes escalated work) and null otherwise, including when the work is kept.
 

@@ -57,6 +57,8 @@ pub struct Readings {
     pub absent: HashMap<String, String>,
     /// Each harness's models' effort options, by model id (docs/route.md, Model options).
     pub efforts: HashMap<String, HashMap<String, crate::t3::Effort>>,
+    /// Each harness's models' option ids, by model id, for modes (docs/route.md, Modes).
+    pub options: HashMap<String, HashMap<String, Vec<String>>>,
     /// The subscription each plan harness is signed in with, when a source names it.
     pub plans: HashMap<String, String>,
 }
@@ -135,6 +137,7 @@ impl Readings {
             self.merge_models(config, models);
         }
         self.merge_efforts(config, doc);
+        self.merge_options(config, doc);
         for (name, plan) in doc
             .get("plans")
             .and_then(Value::as_object)
@@ -180,6 +183,34 @@ impl Readings {
                         option: option.to_string(),
                         values,
                     });
+                }
+            }
+        }
+    }
+
+    /// `options`: `{"<harness>": {"<model id>": ["<option id>", ...]}}`, the first per model
+    /// winning. A model whose list is not an array of strings is skipped.
+    fn merge_options(&mut self, config: &Config, doc: &Value) {
+        for (name, models) in doc
+            .get("options")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = config.harness_for(name) else {
+                continue;
+            };
+            let known = self.options.entry(id.to_string()).or_default();
+            for (model, ids) in models.as_object().into_iter().flatten() {
+                let Some(ids) = ids.as_array() else {
+                    continue;
+                };
+                let ids: Option<Vec<String>> = ids
+                    .iter()
+                    .map(|v| v.as_str().filter(|v| !v.is_empty()).map(str::to_string))
+                    .collect();
+                if let Some(ids) = ids {
+                    known.entry(model.clone()).or_insert(ids);
                 }
             }
         }

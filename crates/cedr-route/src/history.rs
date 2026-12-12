@@ -894,6 +894,7 @@ mod tests {
                 .iter()
                 .map(|id| Delegate {
                     requires: Vec::new(),
+                    modes: Vec::new(),
                     spare_for: None,
                     id: id.to_string(),
                     target: target.into(),

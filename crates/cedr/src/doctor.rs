@@ -335,7 +335,7 @@ fn checks_offline(root: &Path) -> Vec<Check> {
                 } else {
                     problems.join("; ")
                 },
-                "Add models = [\"<model id>\", ...] to each listed [harnesses.<id>] in routes.toml, or configure a readings source that lists models (kind = \"t3\" under T3 Code); point the targets at models the harness offers (cedr route models lists them); use an effort from minimal, low, medium, high, xhigh, max, ultra, ultrathink unless the model offers your own",
+                "Add models = [\"<model id>\", ...] to each listed [harnesses.<id>] in routes.toml, or configure a readings source that lists models (kind = \"t3\" under T3 Code); point the targets at models the harness offers (cedr route models lists them); use an effort from minimal, low, medium, high, xhigh, max, ultra, ultrathink, persistent unless the model offers your own",
             );
         }
         Err(error) => {

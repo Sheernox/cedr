@@ -170,6 +170,28 @@ impl Provider {
             .collect()
     }
 
+    /// Each model's option ids, in T3 Code's order. Models without descriptors are left out.
+    pub fn option_ids(&self) -> Vec<(String, Vec<String>)> {
+        let mut out = Vec::new();
+        for m in self.models.as_array().into_iter().flatten() {
+            let Some(slug) = m["slug"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let ids: Vec<String> = m["capabilities"]["optionDescriptors"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d["id"].as_str())
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect();
+            if !ids.is_empty() {
+                out.push((slug.to_string(), ids));
+            }
+        }
+        out
+    }
+
     /// Each model's effort option: the select option named `option`, or with none named, one of
     /// the ids T3 Code's providers use for effort. Models without one (effort in the model id, as
     /// Antigravity's) are left out.
@@ -229,7 +251,7 @@ impl Provider {
 }
 
 /// The efforts Route orders, lowest first (docs/route.md, Model options).
-pub const EFFORT_LADDER: [&str; 8] = [
+pub const EFFORT_LADDER: [&str; 9] = [
     "minimal",
     "low",
     "medium",
@@ -238,6 +260,7 @@ pub const EFFORT_LADDER: [&str; 8] = [
     "max",
     "ultra",
     "ultrathink",
+    "persistent",
 ];
 
 /// The effort a model takes for `wanted`: `wanted` when offered, else the highest offered effort
@@ -273,6 +296,9 @@ mod tests {
         let claude = v(&["low", "medium", "high", "xhigh", "max", "ultrathink"]);
         assert_eq!(clamp_effort("ultra", &claude), Some("max"));
         assert_eq!(clamp_effort("turbo", &claude), None);
+        let sol = v(&["low", "medium", "high", "xhigh", "max", "ultra"]);
+        assert_eq!(clamp_effort("persistent", &sol), Some("ultra"));
+        assert_eq!(clamp_effort("persistent", &claude), Some("ultrathink"));
     }
 
     #[test]
@@ -298,6 +324,13 @@ mod tests {
             )]
         );
         assert!(p.efforts(Some("effort")).is_empty());
+        assert_eq!(
+            p.option_ids(),
+            [(
+                "gpt-6.1-sol".to_string(),
+                v(&["reasoningEffort", "serviceTier"])
+            )]
+        );
         assert_eq!(p.plan().as_deref(), Some("ChatGPT Pro"));
         assert_eq!(
             p.skills(),

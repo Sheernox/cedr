@@ -516,6 +516,7 @@ pub fn t3(
     let mut entries = Vec::new();
     let mut models = Map::new();
     let mut efforts = Map::new();
+    let mut options = Map::new();
     let mut plans = Map::new();
     let mut warnings = Vec::new();
     for h in harnesses {
@@ -542,6 +543,14 @@ pub fn t3(
         if !by_model.is_empty() {
             efforts.insert(h.harness.to_string(), Value::Object(by_model));
         }
+        let ids: Map<String, Value> = p
+            .option_ids()
+            .into_iter()
+            .map(|(m, ids)| (m, json!(ids)))
+            .collect();
+        if !ids.is_empty() {
+            options.insert(h.harness.to_string(), Value::Object(ids));
+        }
         if let Some(plan) = p.plan() {
             plans.insert(h.harness.to_string(), json!(plan));
         }
@@ -567,7 +576,7 @@ pub fn t3(
         );
     }
     (
-        json!({"harnesses": entries, "models": models, "efforts": efforts, "plans": plans}),
+        json!({"harnesses": entries, "models": models, "efforts": efforts, "options": options, "plans": plans}),
         warnings,
     )
 }

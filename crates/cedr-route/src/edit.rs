@@ -25,6 +25,8 @@ pub struct CandidateEdit<'a> {
     pub effort: Option<&'a str>,
     pub tier: Option<i64>,
     pub sizes: Option<Vec<Size>>,
+    /// The modes to ask for; an empty list removes them.
+    pub modes: Option<Vec<String>>,
     /// 0-based position; a new candidate defaults to before a final `self`, or last.
     pub at: Option<usize>,
 }
@@ -542,6 +544,17 @@ fn apply_fields(item: &mut Value, route: &str, edit: &CandidateEdit) -> Result<(
         let names: Array = sizes.iter().map(|s| s.as_str()).collect();
         set_field(t, "sizes", names);
     }
+    match edit.modes.as_deref() {
+        Some([]) => {
+            t.remove("modes");
+            t.fmt();
+        }
+        Some(modes) => {
+            let names: Array = modes.iter().map(String::as_str).collect();
+            set_field(t, "modes", names);
+        }
+        None => {}
+    }
     Ok(())
 }
 
@@ -639,6 +652,7 @@ candidates = [{ target = "codex/sol" }]
             effort: None,
             tier: None,
             sizes: None,
+            modes: None,
             at: None,
         }
     }
@@ -948,6 +962,25 @@ out = 90 # reserve for interactive work
         );
         assert_eq!(sol.sizes, Some(vec![Size::Small]));
         assert_eq!(c.routes["r"].candidates.len(), 2);
+        let with_mode = CandidateEdit {
+            modes: Some(vec!["deep".to_string()]),
+            ..add("codex/sol")
+        };
+        let text = text.replace(
+            "[harnesses.codex]  # keep me",
+            "[harnesses.codex]  # keep me\nmode_options = { deep = { deep = true } }",
+        );
+        let text = add_candidate(&text, "r", &with_mode).unwrap();
+        assert_eq!(
+            check(&text).routes["r"].candidates[0].modes,
+            Some(vec!["deep".to_string()])
+        );
+        let cleared = CandidateEdit {
+            modes: Some(Vec::new()),
+            ..add("codex/sol")
+        };
+        let text = add_candidate(&text, "r", &cleared).unwrap();
+        assert_eq!(check(&text).routes["r"].candidates[0].modes, None);
         let moved = CandidateEdit {
             at: Some(0),
             ..add("self")
