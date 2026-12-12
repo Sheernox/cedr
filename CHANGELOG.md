@@ -2,6 +2,39 @@
 
 Every release of the `cedr` CLI, newest first. The GitHub release notes for a version are its entry here. The design contracts are [docs/route.md](docs/route.md) (Route and the MCP server), [docs/council.md](docs/council.md) (Council), [docs/design.md](docs/design.md) (Guard), [docs/sync.md](docs/sync.md) (Sync), [docs/monitor.md](docs/monitor.md) (Monitor), [docs/compare.md](docs/compare.md) (Compare), [docs/bench.md](docs/bench.md) (Bench), [docs/doctor.md](docs/doctor.md), [docs/update.md](docs/update.md) and [docs/telemetry.md](docs/telemetry.md); the user guides are at [cedr.dev/docs](https://cedr.dev/docs).
 
+## v0.22.0 (2026-12-12)
+
+<img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.22.0.png" alt="cedr v0.22.0: long runs" width="770">
+
+**v0.22.0** · 6 changes from 1 contributor
+
+### Highlights
+**Routes can ask for vendor modes such as Claude Ultracode.** A harness defines each mode in `mode_options`, the T3 target options it sets, and a candidate asks for it with `modes = ["ultracode"]`. A pick turns a mode on only where the model offers those options, as T3 Code lists them, and otherwise drops it with ` (<mode> not offered)` in the reason. Delegates, `cedr route show` candidates and council members carry `modes`, and the tag shows each as `+<mode>` after the effort. See [docs/route.md](docs/route.md), Modes.
+
+**`persistent` joins the effort ladder.** Codex offers it on GPT-6.3 Astra to work on one request for hours. It sits above `ultrathink`, so a model without it falls to the highest effort it offers.
+
+### Features
+- **Editing:** `cedr route add <route> <target> --modes <mode>,<mode>` sets a candidate's modes, and `--modes ''` removes them.
+- **Readings:** readings documents take `options`, each model's option ids; the `t3` reader fills them from T3 Code.
+- **Prices:** the price table lists GPT-6.3 Astra and Muse Ember 1.1.
+
+### Fixes
+- **MCP:** the server's instructions tell agents to record a route verdict once, through `route_verdict` or their own workflow's `cedr route verdict`.
+
+<details>
+<summary>Full changelog</summary>
+
+#### What's Changed
+* fix(mcp): let agents record a route verdict once through their own workflow
+* fix(monitor): price gpt-6.3 astra
+* feat(monitor): price muse ember 1.1
+* feat(route): add modes and the persistent effort for long-running work
+* fix(route): give no modes to a model that lists no options
+* chore(release): vendor modes and the persistent effort in cedr 0.22.0
+
+**Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.21.0...v0.22.0
+</details>
+
 ## v0.21.0 (2026-12-08)
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.21.0.png" alt="cedr v0.21.0: live prices" width="770">
