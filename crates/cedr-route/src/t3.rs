@@ -170,24 +170,24 @@ impl Provider {
             .collect()
     }
 
-    /// Each model's option ids, in T3 Code's order. Models without descriptors are left out.
+    /// Each model's option ids, in T3 Code's order. A model with an empty descriptor list offers no
+    /// options; one without the list is left out, so its options stay unknown.
     pub fn option_ids(&self) -> Vec<(String, Vec<String>)> {
         let mut out = Vec::new();
         for m in self.models.as_array().into_iter().flatten() {
             let Some(slug) = m["slug"].as_str().filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let ids: Vec<String> = m["capabilities"]["optionDescriptors"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let Some(descriptors) = m["capabilities"]["optionDescriptors"].as_array() else {
+                continue;
+            };
+            let ids = descriptors
+                .iter()
                 .filter_map(|d| d["id"].as_str())
                 .filter(|id| !id.is_empty())
                 .map(str::to_string)
                 .collect();
-            if !ids.is_empty() {
-                out.push((slug.to_string(), ids));
-            }
+            out.push((slug.to_string(), ids));
         }
         out
     }
@@ -310,7 +310,8 @@ mod tests {
                 {"slug": "gpt-6.1-sol", "capabilities": {"optionDescriptors": [
                     {"id": "reasoningEffort", "options": [{"id": "low"}, {"id": "ultra"}]},
                     {"id": "serviceTier", "options": [{"id": "default"}]}]}},
-                {"slug": "gemini-4-argon-high"}],
+                {"slug": "gemini-4-argon-high"},
+                {"slug": "gpt-6-luna", "capabilities": {"optionDescriptors": []}}],
             "skills": [{"name": "council", "scope": "user"}, {"name": "off", "scope": "user", "enabled": false}]}))
         .unwrap();
         assert_eq!(
@@ -326,10 +327,13 @@ mod tests {
         assert!(p.efforts(Some("effort")).is_empty());
         assert_eq!(
             p.option_ids(),
-            [(
-                "gpt-6.1-sol".to_string(),
-                v(&["reasoningEffort", "serviceTier"])
-            )]
+            [
+                (
+                    "gpt-6.1-sol".to_string(),
+                    v(&["reasoningEffort", "serviceTier"])
+                ),
+                ("gpt-6-luna".to_string(), Vec::new())
+            ]
         );
         assert_eq!(p.plan().as_deref(), Some("ChatGPT Pro"));
         assert_eq!(

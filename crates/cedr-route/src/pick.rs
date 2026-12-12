@@ -1518,6 +1518,14 @@ candidates = [{ target = "codex/sol" }]
             "{}",
             d.reason
         );
+
+        // A model that lists no options at all offers no modes either.
+        let mut none = base.clone();
+        none.merge(
+            &config,
+            &json!({"options": {"claude": {"claude-opus-5-5": []}}}),
+        );
+        assert!(delegate(&none).modes.is_empty());
     }
 
     #[test]
