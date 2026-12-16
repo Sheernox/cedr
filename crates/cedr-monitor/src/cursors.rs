@@ -19,7 +19,7 @@ pub struct Cursor {
     pub state: serde_json::Value,
     pub malformed: u64,
 }
-fn hash(file: &mut File, offset: u64) -> Result<String> {
+fn hash(file: &mut File, offset: u64) -> std::io::Result<String> {
     let start = offset.saturating_sub(4096);
     file.seek(SeekFrom::Start(start))?;
     let mut b = vec![0; (offset - start) as usize];
@@ -28,6 +28,37 @@ fn hash(file: &mut File, offset: u64) -> Result<String> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+/// Even a rewrite that preserves size and mtime must pass the resume check.
+pub(crate) fn unchanged_tail(path: &Path, c: &Cursor) -> Result<bool> {
+    let mut file = File::open(path)?;
+    if c.offset > c.size {
+        return Ok(false);
+    }
+    let tail = match hash(&mut file, c.offset) {
+        // The file may have shrunk since the collector checked its size.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+        result => result?,
+    };
+    if tail != c.hash {
+        return Ok(false);
+    }
+    // A previously incomplete line may now have a terminator at the same length.
+    if c.offset < c.size {
+        let mut reader = BufReader::new(file);
+        loop {
+            let buf = reader.fill_buf()?;
+            if buf.is_empty() {
+                break;
+            }
+            if buf.contains(&b'\n') {
+                return Ok(false);
+            }
+            let n = buf.len();
+            reader.consume(n);
+        }
+    }
+    Ok(true)
 }
 pub fn read(
     path: &Path,
@@ -134,6 +165,7 @@ mod tests {
         assert_eq!(seen, 2);
         assert_eq!(c.offset, 6);
         std::fs::write(&p, b"{}\n").unwrap();
+        assert!(!unchanged_tail(&p, &c).unwrap());
         let c = read(&p, c, |_, _, _| {
             seen += 1;
             Ok(true)

@@ -6,11 +6,12 @@ use crate::{
     cursors::{self, Cursor},
     store::{Row, Store},
 };
-use rusqlite::params;
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
@@ -910,6 +911,10 @@ const REREADS: &[(&str, i64)] = &[
 ];
 
 pub fn collect(c: &Config, db: &mut Store) -> Result<()> {
+    collect_with_batch_limit(c, db, Duration::from_millis(500))
+}
+
+fn collect_with_batch_limit(c: &Config, db: &mut Store, limit: Duration) -> Result<()> {
     for &h in crate::HARNESSES {
         if !c.harnesses.is_empty() && !c.harnesses.iter().any(|x| x == h) {
             continue;
@@ -957,7 +962,14 @@ pub fn collect(c: &Config, db: &mut Store) -> Result<()> {
                         [&session],
                     )?;
                 }
-                for path in paths {
+                // Give other writers a turn between files, even on a slow first read.
+                let mut batch: Option<(Transaction<'_>, Instant)> = None;
+                for (i, path) in paths.into_iter().enumerate() {
+                    if let Some((tx, _)) =
+                        batch.take_if(|(_, start)| i % 64 == 0 || start.elapsed() >= limit)
+                    {
+                        tx.commit()?;
+                    }
                     if h == "grok"
                         && path.file_name().is_some_and(|x| x == "usage.json")
                         && path
@@ -967,20 +979,18 @@ pub fn collect(c: &Config, db: &mut Store) -> Result<()> {
                     {
                         continue;
                     }
-                    let result = (|| -> Result<u64> {
+                    let mut file = None;
+                    let mut in_batch = batch.is_some();
+                    let batch = &mut batch;
+                    let result = (|| -> Result<Option<u64>> {
                         let key = path.to_string_lossy();
                         let old = db
                             .db
-                            .query_row(
-                                "SELECT data FROM cursors WHERE path=?",
-                                [key.as_ref()],
-                                |r| r.get::<_, String>(0),
-                            )
-                            .ok()
-                            .filter(|_| !reread);
-                        let mut cursor = old
-                            .and_then(|x| serde_json::from_str::<Cursor>(&x).ok())
-                            .unwrap_or_default();
+                            .prepare_cached("SELECT data FROM cursors WHERE path=?")?
+                            .query_row([key.as_ref()], |r| r.get::<_, String>(0))
+                            .optional()?
+                            .filter(|_| !reread)
+                            .and_then(|x| serde_json::from_str::<Cursor>(&x).ok());
                         let stat = std::fs::metadata(&path)?;
                         let mtime = stat
                             .modified()?
@@ -994,23 +1004,43 @@ pub fn collect(c: &Config, db: &mut Store) -> Result<()> {
                         #[cfg(not(unix))]
                         let (device, inode) = (0, 0);
                         let document = path.extension().is_some_and(|x| x == "json" || x == "db");
-                        let changed = i64::try_from(mtime / 1_000_000_000)?;
-                        if document
+                        if let Some(cursor) = &old
                             && cursor.mtime == mtime
                             && cursor.size == stat.len()
                             && cursor.device == device
                             && cursor.inode == inode
+                            && (document || cursors::unchanged_tail(&path, cursor)?)
                         {
-                            // A store from before malformed records were dated has only the cursor's count.
-                            if cursor.malformed > 0 {
+                            // Older stores lack this row, and a log can grow between stat and read.
+                            let stored = db
+                                .db
+                                .prepare_cached(
+                                    "SELECT at,count FROM malformed WHERE harness=? AND file=?",
+                                )?
+                                .query_row(params![h, key.as_ref()], |r| Ok((r.get(0)?, r.get(1)?)))
+                                .optional()?;
+                            let changed = i64::try_from(cursor.mtime / 1_000_000_000)?;
+                            let expected = (cursor.malformed > 0)
+                                .then_some((changed, cursor.malformed as i64));
+                            if stored != expected {
                                 db.malformed(h, &key, changed, cursor.malformed)?;
                             }
-                            return Ok(cursor.malformed);
+                            return Ok(Some(cursor.malformed));
                         }
+                        let mut cursor = old.unwrap_or_default();
                         if document {
                             cursor.malformed = 0;
                         }
-                        db.db.execute_batch("BEGIN IMMEDIATE")?;
+                        // Roll back a failed or unsupported file without losing its neighbors.
+                        let (tx, _) = match batch {
+                            Some(active) => active,
+                            slot @ None => slot.insert((
+                                Transaction::new_unchecked(&db.db, TransactionBehavior::Immediate)?,
+                                Instant::now(),
+                            )),
+                        };
+                        in_batch = true;
+                        file = Some(tx.savepoint()?);
                         if path.extension().is_some_and(|x| x == "db") {
                             if h == "antigravity" {
                                 cursor.malformed = protobuf::collect(&path, c, db)?;
@@ -1019,8 +1049,7 @@ pub fn collect(c: &Config, db: &mut Store) -> Result<()> {
                                     Opencode::Read(n) => cursor.malformed = n,
                                     Opencode::Unsupported(reason) => {
                                         unsupported = Some(reason);
-                                        db.db.execute_batch("ROLLBACK")?;
-                                        return Ok(0);
+                                        return Ok(None);
                                     }
                                 }
                             }
@@ -1074,14 +1103,26 @@ pub fn collect(c: &Config, db: &mut Store) -> Result<()> {
                             "INSERT OR REPLACE INTO cursors VALUES(?,?)",
                             params![key.as_ref(), serde_json::to_string(&cursor)?],
                         )?;
+                        let changed = i64::try_from(cursor.mtime / 1_000_000_000)?;
                         db.malformed(h, &key, changed, cursor.malformed)?;
-                        db.db.execute_batch("COMMIT")?;
-                        Ok(cursor.malformed)
+                        Ok(Some(cursor.malformed))
                     })();
+                    // Some SQLite failures roll back the entire transaction.
+                    if in_batch && db.db.is_autocommit() {
+                        result?;
+                        return Err("collection transaction ended unexpectedly".into());
+                    }
+                    if let Some(file) = file {
+                        if matches!(result, Ok(Some(_))) {
+                            file.commit()?;
+                        } else {
+                            // Explicitly roll back and release. Drop would hide a failed rollback.
+                            file.finish()?;
+                        }
+                    }
                     match result {
-                        Ok(m) => malformed += m,
+                        Ok(m) => malformed += m.unwrap_or_default(),
                         Err(e) => {
-                            let _ = db.db.execute_batch("ROLLBACK");
                             let mid_write = e.to_string().contains("mid-write");
                             if mid_write && h == "antigravity" {
                                 protobuf::in_progress(&path, c, db)?;
@@ -1093,6 +1134,9 @@ pub fn collect(c: &Config, db: &mut Store) -> Result<()> {
                             });
                         }
                     }
+                }
+                if let Some((tx, _)) = batch {
+                    tx.commit()?;
                 }
             }
             Err(_) => error = Some("cannot enumerate source files; check permissions"),
@@ -1114,10 +1158,17 @@ pub fn collect(c: &Config, db: &mut Store) -> Result<()> {
             None
         });
         let v = json!({"harness":h,"state":if error.is_some(){"error"}else if h=="cursor" || unsupported.is_some(){"unsupported"}else if count==0{"absent"}else{"ok"},"files":count,"responses":responses,"first":stamp(first),"last":stamp(last),"malformed":malformed,"message":reason});
-        db.db.execute(
-            "INSERT OR REPLACE INTO sources VALUES(?,?)",
-            params![h, v.to_string()],
-        )?;
+        let data = v.to_string();
+        if !db.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sources WHERE harness=? AND data=?)",
+            params![h, data],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.db.execute(
+                "INSERT OR REPLACE INTO sources VALUES(?,?)",
+                params![h, data],
+            )?;
+        }
         // A response that moves session, project or sidechain records its old key in `repairs` (the store's
         // `response_moved` trigger, in the same transaction as the move), so an interrupted reread loses nothing and
         // simply runs again.
@@ -1351,6 +1402,234 @@ mod tests {
             )
             .unwrap()
     }
+    fn claude_logs(dir: &Path) -> Config {
+        let mut c = Config {
+            harnesses: vec!["claude".into()],
+            ..Config::default()
+        };
+        c.paths
+            .insert("claude".into(), format!("{}/*.jsonl", dir.display()));
+        c
+    }
+    const CLAUDE: &str = include_str!("../../../../fixtures/monitor/claude.jsonl");
+
+    #[test]
+    fn unchanged_logs_write_nothing_and_resume_at_the_last_complete_line() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let c = claude_logs(dir.path());
+        let path = dir.path().join("session.jsonl");
+        let mut db = Store::open(&dir.path().join("monitor.sqlite")).unwrap();
+        let (first, second) = CLAUDE.split_once('\n').unwrap();
+        std::fs::write(&path, format!("bad\n{first}\n{{")).unwrap();
+        collect(&c, &mut db).unwrap();
+        assert_eq!(usage(&db), (1, 100, 10));
+        db.db.execute("DELETE FROM malformed", []).unwrap();
+        collect(&c, &mut db).unwrap();
+        assert_eq!(coverage(&db, "claude", None)["malformed"], 1);
+        for update in ["UPDATE malformed SET at=0", "UPDATE malformed SET count=2"] {
+            db.db.execute(update, []).unwrap();
+            collect(&c, &mut db).unwrap();
+            assert_eq!(coverage(&db, "claude", None)["malformed"], 1);
+        }
+        let before = db.db.total_changes();
+        db.db.pragma_update(None, "query_only", true).unwrap();
+        collect(&c, &mut db).unwrap();
+        db.db.pragma_update(None, "query_only", false).unwrap();
+        assert_eq!(db.db.total_changes(), before);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(&second.as_bytes()[1..]).unwrap();
+        collect(&c, &mut db).unwrap();
+        assert_eq!(usage(&db), (1, 100, 20));
+        assert_eq!(db.source_values().unwrap()[0]["malformed"], 1);
+        let after = db.db.total_changes();
+        collect(&c, &mut db).unwrap();
+        assert_eq!(db.db.total_changes(), after);
+
+        std::fs::write(&path, format!("{first}\n")).unwrap();
+        collect(&c, &mut db).unwrap();
+        assert_eq!(usage(&db), (1, 100, 10));
+        assert_eq!(db.source_values().unwrap()[0]["malformed"], 0);
+        db.malformed("claude", &path.to_string_lossy(), 0, 1)
+            .unwrap();
+        collect(&c, &mut db).unwrap();
+        let remaining: i64 = db
+            .db
+            .query_one("SELECT count(*) FROM malformed", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0);
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let mut replacement = std::fs::File::create(&path).unwrap();
+        writeln!(replacement, "{}", first.replace("response1", "response2")).unwrap();
+        replacement.set_modified(modified).unwrap();
+        collect(&c, &mut db).unwrap();
+        assert_eq!(usage(&db), (2, 200, 20));
+    }
+
+    #[test]
+    fn partial_line_completed_in_place_at_the_same_size_and_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = claude_logs(dir.path());
+        let path = dir.path().join("session.jsonl");
+        let mut db = Store::open(&dir.path().join("monitor.sqlite")).unwrap();
+        let complete = format!("{}\n", CLAUDE.trim_end());
+        std::fs::write(&path, format!("{} ", CLAUDE.trim_end())).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        collect(&c, &mut db).unwrap();
+        assert_eq!(usage(&db), (1, 100, 10));
+        std::fs::write(&path, complete).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        collect(&c, &mut db).unwrap();
+        assert_eq!(usage(&db), (1, 100, 20));
+    }
+
+    fn three_logs(dir: &Path) -> Config {
+        for id in ["a", "b", "c"] {
+            std::fs::write(
+                dir.join(format!("{id}.jsonl")),
+                CLAUDE.replace("response1", id),
+            )
+            .unwrap();
+        }
+        claude_logs(dir)
+    }
+
+    fn fail_second_cursor(db: &Store) {
+        db.db
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail BEFORE INSERT ON cursors
+                 WHEN new.path LIKE '%b.jsonl' BEGIN SELECT RAISE(ABORT, 'failed'); END;",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn failed_file_rolls_back_without_losing_its_neighbors() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = three_logs(dir.path());
+        let mut db = Store::open(&dir.path().join("monitor.sqlite")).unwrap();
+        fail_second_cursor(&db);
+        collect(&c, &mut db).unwrap();
+        assert_eq!(db.source_values().unwrap()[0]["state"], "error");
+        assert_eq!(usage(&db), (2, 200, 40));
+        db.db.execute_batch("DROP TRIGGER fail").unwrap();
+        collect(&c, &mut db).unwrap();
+        assert_eq!(usage(&db), (3, 300, 60));
+    }
+
+    fn interrupt_second_file(db: &Store) {
+        db.db
+            .execute_batch(
+                "CREATE TEMP TRIGGER interrupt AFTER INSERT ON cursors
+                 WHEN new.path LIKE '%b.jsonl' BEGIN SELECT RAISE(ROLLBACK, 'interrupted'); END;",
+            )
+            .unwrap();
+    }
+
+    fn assert_empty_batch(db: &Store) {
+        for table in ["responses", "events", "cursors"] {
+            let n: i64 = db
+                .db
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
+    }
+
+    #[test]
+    fn interrupted_batch_replays_rows_and_cursors_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = three_logs(dir.path());
+        let path = dir.path().join("monitor.sqlite");
+        let mut db = Store::open(&path).unwrap();
+        interrupt_second_file(&db);
+        let err = collect_with_batch_limit(&c, &mut db, Duration::MAX).unwrap_err();
+        assert_eq!(err.to_string(), "interrupted");
+        drop(db);
+        let mut db = Store::open(&path).unwrap();
+        assert_empty_batch(&db);
+        collect(&c, &mut db).unwrap();
+        assert_eq!(usage(&db), (3, 300, 60));
+        let after = db.db.total_changes();
+        collect(&c, &mut db).unwrap();
+        assert_eq!(db.db.total_changes(), after);
+    }
+
+    #[test]
+    fn elapsed_limit_commits_before_the_next_file_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = three_logs(dir.path());
+        let path = dir.path().join("monitor.sqlite");
+        let mut db = Store::open(&path).unwrap();
+        interrupt_second_file(&db);
+        assert!(collect_with_batch_limit(&c, &mut db, Duration::ZERO).is_err());
+        drop(db);
+        let mut db = Store::open(&path).unwrap();
+        assert_eq!(usage(&db), (1, 100, 20));
+        let cursor: String = db
+            .db
+            .query_one("SELECT path FROM cursors", [], |r| r.get(0))
+            .unwrap();
+        assert!(cursor.ends_with("a.jsonl"));
+        collect(&c, &mut db).unwrap();
+        assert_eq!(usage(&db), (3, 300, 60));
+    }
+
+    #[test]
+    fn failed_savepoint_rollback_aborts_the_batch() {
+        use rusqlite::ffi;
+        use std::ffi::{CStr, c_char, c_int, c_void};
+
+        unsafe extern "C" fn deny_rollback_to(
+            _: *mut c_void,
+            action: c_int,
+            op: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+        ) -> c_int {
+            // SAFETY: SQLite supplies the savepoint operation as a nul-terminated string.
+            if action == ffi::SQLITE_SAVEPOINT && unsafe { CStr::from_ptr(op) } == c"ROLLBACK" {
+                ffi::SQLITE_DENY
+            } else {
+                ffi::SQLITE_OK
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let c = three_logs(dir.path());
+        let path = dir.path().join("monitor.sqlite");
+        let mut db = Store::open(&path).unwrap();
+        fail_second_cursor(&db);
+        // SAFETY: The connection stays open and the callback borrows no Rust state.
+        let rc = unsafe {
+            ffi::sqlite3_set_authorizer(
+                db.db.handle(),
+                Some(deny_rollback_to),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, ffi::SQLITE_OK);
+        let err = collect_with_batch_limit(&c, &mut db, Duration::MAX).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<rusqlite::Error>()
+                .unwrap()
+                .sqlite_error_code(),
+            Some(rusqlite::ErrorCode::AuthorizationForStatementDenied)
+        );
+        assert!(db.db.is_autocommit());
+        drop(db);
+        assert_empty_batch(&Store::open(&path).unwrap());
+    }
+
     #[test]
     fn claude_last_block_and_split() {
         let (_d, db) = fixture("claude", "claude.jsonl");
