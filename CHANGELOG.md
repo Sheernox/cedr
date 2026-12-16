@@ -2,9 +2,26 @@
 
 Every release of the `cedr` CLI, newest first. The GitHub release notes for a version are its entry here. The design contracts are [docs/route.md](docs/route.md) (Route and the MCP server), [docs/council.md](docs/council.md) (Council), [docs/design.md](docs/design.md) (Guard), [docs/sync.md](docs/sync.md) (Sync), [docs/monitor.md](docs/monitor.md) (Monitor), [docs/compare.md](docs/compare.md) (Compare), [docs/bench.md](docs/bench.md) (Bench), [docs/doctor.md](docs/doctor.md), [docs/update.md](docs/update.md) and [docs/telemetry.md](docs/telemetry.md); the user guides are at [cedr.dev/docs](https://cedr.dev/docs).
 
-## Unreleased
+## v0.22.1 (2026-12-16)
 
-- **Monitor writes less to disk.** `cedr monitor` skips unchanged logs and writes changed ones in batches.
+<img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.22.1.png" alt="cedr v0.22.1: fewer writes" width="770">
+
+**v0.22.1** · 1 change from 1 contributor
+
+### Highlights
+**`cedr monitor` no longer rewrites its database when your logs haven't changed.** On a repeat scan of 5,000 synthetic logs, disk writes fell from 1.65 GiB to zero.
+
+### Fixes
+- **Usage collection:** Monitor skips unchanged JSONL logs and saves usage from changed files in batches. Previously, each scan wrote a separate database transaction for every log.
+
+<details>
+<summary>Full changelog</summary>
+
+#### What's Changed
+* fix(monitor): skip unchanged logs and batch usage writes
+
+**Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.22.0...v0.22.1
+</details>
 
 ## v0.22.0 (2026-12-12)
 
