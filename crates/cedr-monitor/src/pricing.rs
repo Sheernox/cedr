@@ -299,8 +299,8 @@ mod tests {
     fn a_new_version_of_a_known_family_takes_its_newest_older_row() {
         // A shorter version's row ("claude-opus-5") is not the price of a later point release.
         assert_eq!(
-            priced("claude-opus-5-6"),
-            Some(("claude-opus-5-5", Basis::Family))
+            priced("claude-opus-5-7"),
+            Some(("claude-opus-5-6", Basis::Family))
         );
         assert_eq!(
             priced("claude-fable-5-3[1m]"),
