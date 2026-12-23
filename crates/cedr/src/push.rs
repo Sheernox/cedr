@@ -1,6 +1,7 @@
 //! `cedr guard push`: send a repo's pinned inventory and current findings to the cedr.dev app
 //! (docs/design.md, Push). It reports and never gates: exit 0 when sent, 2 on any failure.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -116,11 +117,17 @@ pub fn run(args: &PushArgs) -> Result<ExitCode, String> {
 
 /// The app stores change counts, keeping package text and descriptions out of update records.
 fn updates_body(updates: &[cedr_core::outdated::Update]) -> Value {
-    json!(updates.iter().take(MAX_ENTRIES).map(|u| json!({
-        "client": u.client.as_str(), "name": clip(&u.name, MAX_NAME),
-        "source": clip(&public_source(&u.source), MAX_NAME), "latest": clip(&u.latest, MAX_NAME),
-        "severity": u.severity, "changes": u.changes.len(),
-    })).collect::<Vec<_>>())
+    json!(updates.iter().take(MAX_ENTRIES).map(|u| {
+        let mut kinds = BTreeMap::new();
+        for c in &u.changes {
+            *kinds.entry(c.kind.as_str()).or_insert(0) += 1;
+        }
+        json!({
+            "client": u.client.as_str(), "name": clip(&u.name, MAX_NAME),
+            "source": clip(&public_source(&u.source), MAX_NAME), "latest": clip(&u.latest, MAX_NAME),
+            "severity": u.severity, "changes": u.changes.len(), "kinds": kinds,
+        })
+    }).collect::<Vec<_>>())
 }
 
 fn findings(list: &[Finding]) -> Vec<Value> {
@@ -193,22 +200,33 @@ mod tests {
                 source: "npm:example@1.0.0".into(),
                 latest: "npm:example@1.1.0".into(),
                 severity: UpdateSeverity::High,
-                changes: vec![Change {
-                    kind: ChangeKind::ToolAdded,
-                    tool: Some("tool".into()),
-                    detail: "description".into(),
+                changes: [
+                    ChangeKind::EgressAdded,
+                    ChangeKind::ToolAdded,
+                    ChangeKind::EgressAdded,
+                ]
+                .map(|kind| Change {
+                    kind,
+                    tool: Some("private_tool".into()),
+                    detail: "private.example.com".into(),
                     before: None,
                     severity: ChangeSeverity::High,
-                }],
+                })
+                .into(),
             })
             .collect();
         let body = updates_body(&updates);
         assert_eq!(body.as_array().unwrap().len(), 512);
-        assert_eq!(body[0].as_object().unwrap().len(), 6);
+        assert_eq!(body[0].as_object().unwrap().len(), 7);
         assert_eq!(body[0]["client"], "antigravity");
         assert_eq!(body[0]["name"].as_str().unwrap().len(), 256);
         assert_eq!(body[0]["severity"], "high");
-        assert_eq!(body[0]["changes"], 1);
+        assert_eq!(body[0]["changes"], 3);
+        assert_eq!(
+            body[0]["kinds"],
+            json!({"egress_added": 2, "tool_added": 1})
+        );
+        assert!(!body.to_string().contains("private"));
     }
 
     #[test]
