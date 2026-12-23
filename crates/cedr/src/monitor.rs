@@ -629,7 +629,7 @@ fn print_rows(v: &Value, format: &str) {
         return;
     }
     let rows = v.as_array().map(Vec::as_slice).unwrap_or_default();
-    if rows.first().is_some_and(|r| r.get("state").is_some()) {
+    if rows.first().is_some_and(|r| r.get("files").is_some()) {
         println!(
             "{:<14} {:<13} {:>7} {:>12} {:>10}",
             "Harness", "State", "Files", "Responses", "Malformed"
@@ -667,10 +667,18 @@ fn print_rows(v: &Value, format: &str) {
                 display(&r["window"]),
                 percent("percent"),
                 percent("projectedPercent"),
-                display(&r["outlook"])
+                match (r["state"].as_str(), r["outlook"].as_str()) {
+                    (Some("reset"), _) => "reset, awaiting a reading".into(),
+                    (Some("stale"), Some("at limit")) => "at limit (stale)".into(),
+                    (Some("stale"), _) => "stale".into(),
+                    _ => display(&r["outlook"]),
+                }
             );
             println!(
-                "  reset={} elapsed={} burn={} runout={}",
+                "  read={} reset={} elapsed={} burn={} runout={}",
+                r["ageSeconds"].as_i64().map_or("unknown".into(), |s| {
+                    format!("{} ago", monitor::limits::duration(s))
+                }),
                 display(&r["resetsAt"]),
                 r["elapsedShare"]
                     .as_f64()

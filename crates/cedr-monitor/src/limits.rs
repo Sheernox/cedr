@@ -3,12 +3,28 @@ use crate::{Result, store::Store};
 use chrono::Utc;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-pub fn project(mut v: Value, now: i64) -> Value {
+///
+/// A reading counts for `fresh` seconds, as Route judges it. An older one is `stale`, and one whose
+/// window has reset is `reset`: neither says where the window is heading, so both lose their
+/// projection. A stale reading at the limit keeps its outlook, since use never falls before a reset.
+pub fn project(mut v: Value, now: i64, fresh: i64) -> Value {
     let used = v["percent"].as_f64();
     let reset = v["resetsAt"]
         .as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|t| t.timestamp());
+    let age = v["at"]
+        .as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| (now - t.timestamp()).max(0));
+    let state = if reset.is_some_and(|r| r <= now) {
+        "reset"
+    } else if age.is_some_and(|a| a <= fresh) {
+        "current"
+    } else {
+        "stale"
+    };
+    let current = state == "current";
     let minutes = v["windowMinutes"].as_f64();
     let elapsed = reset
         .zip(minutes)
@@ -16,10 +32,11 @@ pub fn project(mut v: Value, now: i64) -> Value {
         .map(|(r, m)| ((now as f64 - r as f64 + m * 60.0) / (m * 60.0)).clamp(0.0, 1.0));
     let projection = used
         .zip(elapsed)
-        .filter(|(u, e)| *u > 0.0 && *e >= 0.03 && reset.is_some_and(|r| r > now))
+        .filter(|(u, e)| current && *u > 0.0 && *e >= 0.03 && reset.is_some())
         .map(|(u, e)| u / e);
     let outlook = match (used, elapsed, projection) {
-        (Some(u), _, _) if u >= 100.0 => "at limit",
+        (Some(u), _, _) if u >= 100.0 && state != "reset" => "at limit",
+        _ if !current => "unknown",
         (Some(0.0), _, _) => "idle",
         (_, _, Some(p)) if p >= 100.0 => "limit risk",
         (_, _, Some(p)) if p >= 70.0 => "tight",
@@ -31,17 +48,38 @@ pub fn project(mut v: Value, now: i64) -> Value {
         .zip(elapsed)
         .zip(minutes)
         .zip(reset)
-        .filter(|(((u, e), _), r)| *u > 0.0 && *e >= 0.03 && *r > now)
+        .filter(|(((u, e), _), _)| current && *u > 0.0 && *e >= 0.03)
         .and_then(|(((u, e), m), r)| {
             let at = r as f64 - m * 60.0 + m * 60.0 * e * 100.0 / u;
             (at < r as f64).then(|| crate::report::stamp(at as i64))
         });
+    v["state"] = json!(state);
+    v["ageSeconds"] = json!(age);
     v["elapsedShare"] = json!(elapsed);
     v["projectedPercent"] = json!(projection);
     v["runsOutAt"] = json!(runout);
     v["outlook"] = json!(outlook);
     v
 }
+
+/// A length of time in its two largest units: `<1m`, `42m`, `1h42m`, `2d3h`.
+pub fn duration(seconds: i64) -> String {
+    let minutes = seconds / 60;
+    let two = |a: i64, x: &str, b: i64, y: &str| {
+        if b == 0 {
+            format!("{a}{x}")
+        } else {
+            format!("{a}{x}{b}{y}")
+        }
+    };
+    match minutes {
+        ..1 => "<1m".into(),
+        1..60 => format!("{minutes}m"),
+        60..1440 => two(minutes / 60, "h", minutes % 60, "m"),
+        _ => two(minutes / 1440, "d", minutes % 1440 / 60, "h"),
+    }
+}
+
 /// Stores each plan's current readings: what T3 Code last read for the plans it runs first, then
 /// each vendor's own reader for the plans T3 Code gave no current reading.
 pub fn refresh(db: &Store) -> Vec<String> {
@@ -222,13 +260,32 @@ fn refresh_rest(
     }
     errors
 }
+/// The newest reading of each window, with its state and projection.
 pub fn report(db: &Store) -> Result<Value> {
+    // A refresh has already said why the routes cannot be read.
+    let routes = machine_routes(&mut Vec::new());
+    report_at(db, Utc::now().timestamp(), &|harness| {
+        routes
+            .as_ref()
+            .map(|c| c.limits(Some(harness), None))
+            .unwrap_or_default()
+            .fresh_seconds
+    })
+}
+
+fn report_at(db: &Store, now: i64, fresh: &dyn Fn(&str) -> i64) -> Result<Value> {
     let mut q=db.db.prepare("SELECT data FROM readings r WHERE at=(SELECT max(at) FROM readings x WHERE x.harness=r.harness AND x.window=r.window) ORDER BY harness,window")?;
     let rows = q
         .query_map([], |r| r.get::<_, String>(0))?
         .map(|r| {
-            let mut v = project(serde_json::from_str(&r?)?, Utc::now().timestamp());
-            v["burnPerHour"] = json!(burn(&history(db, &v)?));
+            let v: Value = serde_json::from_str(&r?)?;
+            let fresh = fresh(v["harness"].as_str().unwrap_or_default());
+            let mut v = project(v, now, fresh);
+            v["burnPerHour"] = json!(if v["state"] == "current" {
+                burn(&history(db, &v)?)
+            } else {
+                None
+            });
             Ok(v)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -416,7 +473,61 @@ mod tests {
         assert_eq!(count(5000, 2100), 1);
     }
     #[test]
+    fn an_old_reading_has_no_projection_and_a_reset_one_is_not_at_the_limit() {
+        // Read at 1000, in a window from 0 to 6000.
+        let read = |percent: f64, now: i64| {
+            let v = json!({"percent": percent, "at": crate::report::stamp(1000),
+                "resetsAt": crate::report::stamp(6000), "windowMinutes": 100});
+            let v = project(v, now, 600);
+            let text = |k: &str| v[k].as_str().unwrap().to_owned();
+            (
+                text("state"),
+                text("outlook"),
+                v["projectedPercent"].is_null(),
+                v["ageSeconds"].as_i64(),
+            )
+        };
+        let row = |state: &str, outlook: &str, unprojected, age| {
+            (state.to_owned(), outlook.to_owned(), unprojected, Some(age))
+        };
+        assert_eq!(
+            read(20.0, 1600),
+            row("current", "tight", false, 600),
+            "still fresh at the threshold"
+        );
+        assert_eq!(read(20.0, 1601), row("stale", "unknown", true, 601));
+        assert_eq!(read(100.0, 5999), row("stale", "at limit", true, 4999));
+        assert_eq!(read(100.0, 6000), row("reset", "unknown", true, 5000));
+        let undated = project(json!({"percent": 20}), 1000, 600);
+        assert_eq!(undated["state"], "stale");
+        assert!(undated["ageSeconds"].is_null());
+    }
+    #[test]
+    fn each_plan_ages_by_its_own_threshold() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Store::open(&d.path().join("db")).unwrap();
+        for harness in ["claude", "codex"] {
+            for (at, percent) in [(0, 10), (1000, 20)] {
+                db.readings(&json!({"harnesses": [{"harness": harness,
+                    "fetchedAt": crate::report::stamp(at),
+                    "windows": [{"id": "w", "kind": "session", "percent": percent,
+                                 "resetsAt": crate::report::stamp(9000)}]}]}))
+                    .unwrap();
+            }
+        }
+        let fresh = |h: &str| if h == "codex" { 5000 } else { 600 };
+        let rows = report_at(&db, 3000, &fresh).unwrap();
+        assert_eq!(rows[0]["state"], "stale");
+        assert!(rows[0]["burnPerHour"].is_null());
+        assert_eq!(rows[1]["state"], "current");
+        assert_eq!(rows[1]["burnPerHour"], 36.0);
+    }
+    #[test]
     fn boundaries() {
+        let project = |mut v: Value, now: i64| {
+            v["at"] = json!(crate::report::stamp(now));
+            super::project(v, now, 600)
+        };
         let v = json!({"percent":50,"resetsAt":"1970-01-01T01:40:00Z","windowMinutes":100});
         assert_eq!(project(v.clone(), 100)["outlook"], "early");
         assert_eq!(project(v.clone(), 3000)["outlook"], "limit risk");

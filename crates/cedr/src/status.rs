@@ -186,7 +186,11 @@ fn print(snapshot: Snapshot) {
             let harness = row["harness"].as_str().unwrap_or("unknown");
             let window = row["window"].as_str().unwrap_or("unknown");
             let percent = row["percent"].as_f64().unwrap_or_default();
-            println!("  {harness} {window}: {percent:.1}% used");
+            let age = match (row["state"].as_str(), row["ageSeconds"].as_i64()) {
+                (Some("stale"), Some(age)) => format!(", read {} ago", limits::duration(age)),
+                _ => String::new(),
+            };
+            println!("  {harness} {window}: {percent:.1}% used{age}");
         }
     }
     if let Some(spend) = snapshot.spend {
