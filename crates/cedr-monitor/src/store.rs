@@ -58,6 +58,11 @@ impl Store {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_within(path, Duration::from_secs(30))
+    }
+
+    /// `open`, giving up on a store another process holds for longer than `wait`.
+    pub fn open_within(path: &Path, wait: Duration) -> Result<Self> {
         if let Some(p) = path.parent() {
             std::fs::create_dir_all(p)?;
         }
@@ -74,7 +79,7 @@ impl Store {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         }
         let db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_secs(30))?;
+        db.busy_timeout(wait)?;
         // Before 0.16 the trigger watched only `session`; a store made then gets the one that also watches the
         // other parts of a pushed row's key, so a response whose project or sidechain changes is repaired too.
         let moved: Option<String> = db

@@ -33,7 +33,7 @@ cedr sends anonymous usage events to cedr.dev so the team can see how many peopl
 
 ## Events
 
-Every command records one event when it ends, except `completions`, `route statusline` (it runs on every prompt render), `telemetry` itself and the hidden background commands. An event is appended as one JSON line to `$XDG_STATE_HOME/cedr/telemetry.jsonl` (default `~/.local/state/cedr/`); an event is dropped instead of queued while the queue file is over 512 KiB, a flush sends at most the newest 1,000, and events older than 7 days are dropped unsent.
+Every command records one event when it ends, except `completions`, `route statusline` and `monitor limits --cached` (they run on every prompt render), `telemetry` itself and the hidden background commands. An event is appended as one JSON line to `$XDG_STATE_HOME/cedr/telemetry.jsonl` (default `~/.local/state/cedr/`); an event is dropped instead of queued while the queue file is over 512 KiB, a flush sends at most the newest 1,000, and events older than 7 days are dropped unsent.
 
 | Field | Type | Meaning |
 |---|---|---|

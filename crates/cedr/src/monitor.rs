@@ -68,6 +68,12 @@ enum MonitorCommand {
         /// Send a desktop notification when a window reaches 90% and its limit (Linux and macOS)
         #[arg(long, requires = "watch")]
         notify: bool,
+        /// Show the readings already on this machine: no log collection, and no agent is asked
+        #[arg(long, conflicts_with = "watch")]
+        cached: bool,
+        /// Print one line with each plan's fullest window, for a prompt or a status bar
+        #[arg(long, conflicts_with_all = ["watch", "format"])]
+        compact: bool,
         /// json prints them for scripts and agents
         #[arg(long,default_value="text",value_parser=["text","json"])]
         format: String,
@@ -115,6 +121,16 @@ enum MonitorCommand {
     /// Delete the local usage store; logs remain available for recollection
     Reset,
 }
+impl MonitorArgs {
+    /// Run by a prompt or a status bar on every render, like `route statusline`: no usage event and
+    /// no update check.
+    pub(crate) fn prompt(&self) -> bool {
+        matches!(
+            self.command,
+            Some(MonitorCommand::Limits { cached: true, .. })
+        )
+    }
+}
 pub fn run(a: MonitorArgs) -> std::result::Result<ExitCode, String> {
     execute(a)
         .map(|()| ExitCode::SUCCESS)
@@ -137,7 +153,21 @@ fn execute(a: MonitorArgs) -> Result<()> {
             interval,
             notify,
             format,
+            ..
         }) => watch_limits(interval, notify, format == "json")?,
+        Some(MonitorCommand::Limits {
+            cached: true,
+            compact,
+            format,
+            ..
+        }) => {
+            let (rows, warnings) = cached_limits()?;
+            // A prompt has no room for them, and `cedr monitor limits` repeats them.
+            for w in warnings.iter().filter(|_| !compact) {
+                eprintln!("cedr: {w}");
+            }
+            print_limits(&rows, compact, &format);
+        }
         command => {
             // A push settles its lock, organization and key before collecting, so a machine with nowhere to send
             // counts says so at once instead of after reading every log.
@@ -204,11 +234,13 @@ fn execute(a: MonitorArgs) -> Result<()> {
                     limit,
                     format,
                 }) => print_rows(&monitor::report::sessions(&db, &since, limit)?, &format),
-                Some(MonitorCommand::Limits { format, .. }) => {
+                Some(MonitorCommand::Limits {
+                    compact, format, ..
+                }) => {
                     for e in monitor::limits::refresh(&db) {
                         eprintln!("cedr: {e}");
                     }
-                    print_rows(&monitor::limits::report(&db)?, &format);
+                    print_limits(&monitor::limits::report(&db)?, compact, &format);
                 }
                 Some(MonitorCommand::Push {
                     org,
@@ -267,6 +299,35 @@ fn execute(a: MonitorArgs) -> Result<()> {
     }
     Ok(())
 }
+fn print_limits(rows: &Value, compact: bool, format: &str) {
+    if compact {
+        let now = chrono::Utc::now().timestamp();
+        println!("{}", monitor::limits::compact(rows, now));
+    } else {
+        print_rows(rows, format);
+    }
+}
+
+/// `monitor limits --cached`, which a prompt may run on every render: a store busy with a collection
+/// is read as it is instead of waited for.
+fn cached_limits() -> Result<(Value, Vec<String>)> {
+    use monitor::store::{Store, path};
+    let wait = Duration::from_millis(100);
+    let refreshed = Store::open_within(&path(), wait).map(|db| {
+        let (_, warnings) = monitor::limits::refresh_cached(&db);
+        (db, warnings)
+    });
+    let (db, warnings) = match refreshed {
+        Ok(read) => read,
+        Err(e) => {
+            let db = Store::open_read_only(&path())?.ok_or(e)?;
+            db.db.busy_timeout(wait)?;
+            (db, Vec::new())
+        }
+    };
+    Ok((monitor::limits::report(&db)?, warnings))
+}
+
 fn read_limits() -> Result<(Value, Vec<String>)> {
     let db = monitor::collect()?;
     let warnings = monitor::limits::refresh(&db);

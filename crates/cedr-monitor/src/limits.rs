@@ -334,6 +334,67 @@ fn burn(newest_first: &[Value]) -> Option<f64> {
     (seconds >= 300).then(|| (newest.1 - oldest.1) * 3600.0 / seconds as f64)
 }
 
+/// Harness and window ids can come from a feed, so only plain characters reach a terminal or a
+/// notification.
+fn plain(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+        .take(64)
+        .collect()
+}
+
+/// Every plan on one line, for a prompt or a status bar: each plan's fullest window with the time to
+/// its reset, `stale` for a plan whose readings are all too old, `reset` once they are all past it.
+pub fn compact(rows: &Value, now: i64) -> String {
+    let rows = rows.as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut harnesses: Vec<&str> = rows.iter().filter_map(|r| r["harness"].as_str()).collect();
+    harnesses.dedup();
+    let plans: Vec<String> = harnesses
+        .into_iter()
+        .map(|harness| {
+            let own: Vec<&Value> = rows.iter().filter(|r| r["harness"] == harness).collect();
+            let fullest = own
+                .iter()
+                .filter(|r| r["state"] == "current" || r["outlook"] == "at limit")
+                .filter_map(|r| Some((r["percent"].as_f64()?, *r)))
+                .reduce(|a, b| if b.0 > a.0 { b } else { a });
+            let name = plain(harness);
+            let Some((percent, row)) = fullest else {
+                let reset = own.iter().all(|r| r["state"] == "reset");
+                return format!("{name} {}", if reset { "reset" } else { "stale" });
+            };
+            let left = resets_at(row).map_or(String::new(), |t| {
+                format!(" ({})", duration(t.timestamp() - now))
+            });
+            // Rounding up would call 99.6% the limit.
+            format!("{name} {} {:.0}%{left}", label(row, &own), percent.floor())
+        })
+        .collect();
+    if plans.is_empty() {
+        "no plan readings".into()
+    } else {
+        plans.join(" | ")
+    }
+}
+
+/// A window's length (`5h`, `week`), or its id when a plan has several that long, as with a weekly
+/// limit on one model: the plan-wide window has the shortest id and keeps the length.
+fn label(row: &Value, own: &[&Value]) -> String {
+    let id = row["window"].as_str().unwrap_or_default();
+    let shortest = own
+        .iter()
+        .filter(|r| r["windowMinutes"] == row["windowMinutes"])
+        .filter_map(|r| r["window"].as_str())
+        .min_by_key(|id| id.len());
+    match row["windowMinutes"].as_i64() {
+        Some(minutes) if minutes > 0 && shortest == Some(id) => match minutes {
+            10080 => "week".into(),
+            m => duration(m * 60),
+        },
+        _ => plain(id),
+    }
+}
+
 /// Decides when `cedr monitor limits --watch --notify` speaks: once as a window reaches 90%, once
 /// at its limit, and again only after it reset.
 #[derive(Default)]
@@ -381,13 +442,6 @@ impl Alerts {
                 told.level = 0;
             }
             if level > told.level {
-                // Window ids can come from a feed.
-                let plain = |s: &str| {
-                    s.chars()
-                        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
-                        .take(64)
-                        .collect::<String>()
-                };
                 let harness = plain(harness);
                 out.push(Alert {
                     title: if level == 2 {
@@ -501,6 +555,30 @@ mod tests {
         let undated = project(json!({"percent": 20}), 1000, 600);
         assert_eq!(undated["state"], "stale");
         assert!(undated["ageSeconds"].is_null());
+    }
+    #[test]
+    fn one_line_shows_each_plans_fullest_window() {
+        let row = |harness: &str, window: &str, percent: f64, minutes: i64, read: i64| {
+            let v = json!({"harness": harness, "window": window, "percent": percent,
+                "windowMinutes": minutes, "at": crate::report::stamp(read),
+                "resetsAt": crate::report::stamp(100_000 + minutes * 30)});
+            project(v, 100_000, 600)
+        };
+        let rows = json!([
+            row("claude", "five_hour", 62.0, 300, 100_000),
+            row("claude", "seven_day", 40.0, 10080, 100_000),
+            row("codex", "seven_day", 84.0, 10080, 100_000),
+            row("codex", "seven_day_mini", 99.6, 10080, 100_000),
+            row("grok", "weekly", 20.0, 10080, 90_000),
+            row("muse\u{1b}", "weekly", 100.0, 10080, 90_000),
+        ]);
+        assert_eq!(
+            compact(&rows, 100_000),
+            "claude 5h 62% (2h30m) | codex seven_day_mini 99% (3d12h) | grok stale | muse week 100% (3d12h)"
+        );
+        let past = project(rows[0].clone(), 200_000, 600);
+        assert_eq!(compact(&json!([past]), 200_000), "claude reset");
+        assert_eq!(compact(&json!([]), 0), "no plan readings");
     }
     #[test]
     fn each_plan_ages_by_its_own_threshold() {

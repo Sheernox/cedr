@@ -298,6 +298,7 @@ fn main() -> ExitCode {
     let path = command_path(&matches);
     let background = match &cli.command {
         Command::Update(args) => args.background(),
+        Command::Monitor(args) => args.prompt(),
         Command::Telemetry { command } => {
             matches!(command, telemetry::TelemetryCommand::Flush)
         }

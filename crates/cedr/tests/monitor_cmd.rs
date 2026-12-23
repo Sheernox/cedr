@@ -531,3 +531,40 @@ fn watched_limits_print_a_line_per_refresh_and_notify_once() {
     );
     assert_eq!(sent.lines().count(), 1);
 }
+
+/// A prompt runs this on every render, so it must not collect, record an event or wait for a store
+/// another cedr is writing to.
+#[test]
+fn cached_limits_fit_a_prompt() {
+    let s = common::Scratch::new(0.0, 0.0);
+    let state = s.dir.path().join("state/cedr");
+    std::fs::create_dir_all(state.join("readings")).unwrap();
+    let now = chrono::Utc::now();
+    let capture = |percent: f64| {
+        let v = serde_json::json!({"harnesses": [{"harness": "claude", "fetchedAt": now.to_rfc3339(),
+            "windows": [{"id": "five_hour", "kind": "session", "percent": percent,
+                         "resetsAt": (now + chrono::Duration::minutes(90)).to_rfc3339()}]}]});
+        std::fs::write(state.join("readings/claude.json"), v.to_string()).unwrap();
+    };
+    let line = || {
+        let out = s
+            .command(&["monitor", "limits", "--cached", "--compact"])
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(out.stderr.is_empty(), "{out:?}");
+        common::stdout(&out)
+    };
+    capture(62.4);
+    let first = line();
+    assert!(first.starts_with("claude 5h 62% (1h"), "{first}");
+    assert!(!state.join("telemetry.jsonl").exists());
+    let db = cedr_monitor::store::Store::open(&state.join("monitor.sqlite")).unwrap();
+    assert!(db.source_values().unwrap().is_empty(), "collected logs");
+    db.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    capture(70.0);
+    let started = std::time::Instant::now();
+    assert!(line().starts_with("claude 5h 62% (1h"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
