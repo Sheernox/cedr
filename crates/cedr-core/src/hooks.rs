@@ -213,12 +213,17 @@ fn hook(
 
 /// Every command line an entry holds, one per shell or platform it names.
 fn commands(entry: &Value) -> Vec<String> {
-    let args: Vec<&str> = entry
+    let quote = |word: &str| match word.contains(char::is_whitespace) && !word.contains('\'') {
+        true => format!("'{word}'"),
+        false => word.to_string(),
+    };
+    let args: Vec<String> = entry
         .get("args")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
+        .map(quote)
         .collect();
     [
         "command",
@@ -233,7 +238,7 @@ fn commands(entry: &Value) -> Vec<String> {
         Value::String(command) if args.is_empty() => Some(command.clone()),
         Value::String(command) => Some(format!("{command} {}", args.join(" "))),
         Value::Array(words) => {
-            let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+            let words: Vec<String> = words.iter().filter_map(Value::as_str).map(quote).collect();
             Some(words.join(" "))
         }
         _ => None,
@@ -296,9 +301,10 @@ fn scripts(command: &str, depth: usize) -> Vec<String> {
             program = true;
             continue;
         };
-        // `sh -c "..."` holds a whole command in one word.
+        // `sh -c "..."` holds a whole command in one word, and a path may hold a space.
         if depth < 2 && word.contains(char::is_whitespace) {
             found.extend(scripts(&word, depth + 1));
+            found.push(word);
             continue;
         }
         let name = word.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -635,6 +641,17 @@ mod tests {
             );
         }
         assert_eq!(one("tools/run", "a").script_paths, ["tools/run"]);
+        write(dir.path(), "tools/two words.sh", "echo 1");
+        for entry in [
+            json!({"command": "bash \"tools/two words.sh\""}),
+            json!({"command": "bash", "args": ["tools/two words.sh"]}),
+            json!({"exec": ["bash", "tools/two words.sh"]}),
+        ] {
+            let text = json!({"hooks": {"stop": [entry]}}).to_string();
+            write(dir.path(), ".cursor/hooks.json", &text);
+            let hook = discover(dir.path()).unwrap().remove(0);
+            assert_eq!(hook.script_paths, ["tools/two words.sh"], "{text}");
+        }
         for command in [
             "prettier --check README.md",
             "cat README.md",

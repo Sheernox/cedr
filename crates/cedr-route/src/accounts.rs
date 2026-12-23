@@ -107,7 +107,7 @@ fn lock(path: &Path) -> Result<std::fs::File> {
 /// What a pick knows about this machine's accounts. Empty when no account key is set.
 #[derive(Debug, Clone, Default)]
 pub struct Inputs {
-    cooling: BTreeMap<String, DateTime<Utc>>,
+    pub(crate) cooling: BTreeMap<String, DateTime<Utc>>,
     bindings: BTreeMap<String, BTreeMap<String, (String, DateTime<Utc>)>>,
     picks: Vec<(DateTime<Utc>, String)>,
 }

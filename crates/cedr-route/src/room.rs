@@ -81,12 +81,13 @@ impl Context<'_> {
         // plan, and which of them the plan can fill.
         let enough = |freed: &dyn Fn(&Waiting) -> bool| -> Result<bool> {
             let mut readings = self.readings.clone();
-            readings.freed = room
-                .waiting
-                .iter()
-                .filter(|w| freed(w))
-                .map(|w| w.target.clone())
-                .collect();
+            for w in room.waiting.iter().filter(|w| freed(w)) {
+                let (harness, _) = w.target.split_once('/').expect("built from a target");
+                readings.rested.insert(harness.to_string());
+                if w.state != "cooling" {
+                    readings.freed.insert(w.target.clone());
+                }
+            }
             let then = Context {
                 readings: &readings,
                 ..*self
@@ -178,6 +179,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::accounts::Inputs;
     use crate::config::Config;
     use crate::readings::Readings;
 
@@ -186,6 +188,16 @@ mod tests {
     }
 
     fn room(routes: &str, size: Size, avoid: &[&str], plans: &[(&str, Value)]) -> Room {
+        room_with(routes, size, avoid, plans, &Inputs::default())
+    }
+
+    fn room_with(
+        routes: &str,
+        size: Size,
+        avoid: &[&str],
+        plans: &[(&str, Value)],
+        accounts: &Inputs,
+    ) -> Room {
         let text = format!(
             "version = 1\n[harnesses.claude]\nexpect = [\"five_hour\", \"seven_day\"]\nmodels = [\"opus\"]\n\
              [harnesses.codex]\nmodels = [\"sol\"]\n[harnesses.grok]\nmodels = [\"grok\"]\n{routes}"
@@ -207,7 +219,7 @@ mod tests {
             readings: &readings,
             now: now(),
             warnings: &[],
-            accounts: None,
+            accounts: Some(accounts),
         }
         .room("r", size, &avoid)
         .unwrap()
@@ -323,6 +335,29 @@ mod tests {
         assert_eq!(r.next, day(8));
         let r = room(&route("codex/sol"), Size::Medium, &["codex"], &plans);
         assert!(r.reason.is_some(), "{r:?}");
+    }
+
+    /// The seat of the plan that rests goes to that plan only while its use is still known; without
+    /// it, the shared plan ranks first and the other seat stays empty.
+    #[test]
+    fn a_plan_keeps_its_use_when_its_rest_ends() {
+        let route = "[harnesses.claude-b]\naccount = \"claude\"\nmodels = [\"opus\"]\n\
+                     [harnesses.claude-c]\naccount = \"claude\"\nmodels = [\"opus\"]\nenabled = false\n\
+                     [routes.r]\ncouncil = true\nquorum = 2\ncandidates = [{ target = \"claude/opus\", share = [\"claude-b\"] }, { target = \"claude-c/opus\", share = [\"claude-b\"] }]\n";
+        let claude = json!([
+            {"id": "five_hour", "kind": "session", "percent": 5, "resetsAt": "2026-10-29T05:00:00Z"},
+            {"id": "seven_day", "kind": "weekly", "percent": 5, "resetsAt": "2026-11-04T00:00:00Z"}
+        ]);
+        let mut accounts = Inputs::default();
+        accounts.cooling.insert("claude".into(), day(1).unwrap());
+        let r = room_with(
+            route,
+            Size::Medium,
+            &[],
+            &[("claude", claude), ("claude-b", week(10.0, 6))],
+            &accounts,
+        );
+        assert_eq!((r.reason.as_deref(), r.next), (None, day(1)));
     }
 
     #[test]

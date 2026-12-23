@@ -522,11 +522,10 @@ impl Context<'_> {
         if self.config.paused(harness) {
             return Some("paused");
         }
-        let rested = |t: &String| t.split_once('/').is_some_and(|(h, _)| h == harness);
         let cooling = self
             .accounts
             .is_some_and(|a| a.cooling_until(harness, self.now).is_some());
-        (cooling && !self.readings.freed.iter().any(rested)).then_some("cooling")
+        (cooling && !self.readings.rested.contains(harness)).then_some("cooling")
     }
 
     /// Narrows each account group's eligible harnesses to one, by the session's binding or else

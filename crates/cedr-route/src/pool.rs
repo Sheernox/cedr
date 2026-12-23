@@ -254,17 +254,11 @@ pub fn pool_with(
             usage: None,
         };
     }
-    if readings.freed.contains(&format!("{harness}/{model}")) {
-        return Pool {
-            state: State::Ready,
-            summary: format!("{harness} reset"),
-            usage: None,
-        };
-    }
+    let freed = readings.freed.contains(&format!("{harness}/{model}"));
     let unknown = |summary: String| Pool {
-        state: State::Unknown,
+        state: if freed { State::Ready } else { State::Unknown },
         summary,
-        usage: None,
+        usage: freed.then_some(0.0),
     };
     let Some(entry) = readings.entries.get(harness) else {
         return unknown(format!("{harness} no reading"));
@@ -291,6 +285,8 @@ pub fn pool_with(
     let mut shown = Vec::new();
     let mut seen = BTreeSet::new();
     let mut usage: f64 = 0.0;
+    // What is left of `usage` once the windows that are full have reset.
+    let mut kept: f64 = 0.0;
     for w in &entry.windows {
         let family = families.iter().find(|(id, _)| *id == w.id).map(|(_, f)| *f);
         if let Some(f) = family
@@ -309,6 +305,9 @@ pub fn pool_with(
             (State::Unknown, _) | (_, None) => "?".to_string(),
             (_, Some(p)) => {
                 usage = usage.max(p);
+                if here == State::Ready {
+                    kept = kept.max(p);
+                }
                 format!("{}", round_pct(p))
             }
         };
@@ -331,6 +330,13 @@ pub fn pool_with(
     } else {
         shown.join(" ")
     };
+    if freed {
+        return Pool {
+            state: State::Ready,
+            summary: format!("{harness} {body}"),
+            usage: Some(kept),
+        };
+    }
     Pool {
         state,
         summary: format!("{harness} {body}"),
