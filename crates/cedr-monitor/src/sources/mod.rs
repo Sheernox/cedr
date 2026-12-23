@@ -829,8 +829,9 @@ fn patterns(h: &str, c: &Config, home: &str) -> Vec<String> {
             ]
         }
         "opencode" => vec![
-            std::env::var("OPENCODE_DB")
-                .unwrap_or(format!("{}/opencode/opencode.db", data.display())),
+            opencode_db(&data, std::env::var("OPENCODE_DB").ok())
+                .display()
+                .to_string(),
             format!("{}/opencode/storage/message/**/*.json", data.display()),
             format!("{}/opencode/storage/part/**/*.json", data.display()),
         ],
@@ -841,6 +842,12 @@ fn patterns(h: &str, c: &Config, home: &str) -> Vec<String> {
         ],
         _ => vec![],
     }
+}
+/// opencode reads a relative `$OPENCODE_DB` from its data directory; joining keeps an absolute one.
+fn opencode_db(data: &Path, configured: Option<String>) -> PathBuf {
+    let name = configured.filter(|p| !p.is_empty());
+    data.join("opencode")
+        .join(name.as_deref().unwrap_or("opencode.db"))
 }
 /// Whether source directories exist, even before the agent has written its first session.
 pub fn present(h: &str, c: &Config) -> Result<bool> {
@@ -992,10 +999,21 @@ fn collect_with_batch_limit(c: &Config, db: &mut Store, limit: Duration) -> Resu
                             .filter(|_| !reread)
                             .and_then(|x| serde_json::from_str::<Cursor>(&x).ok());
                         let stat = std::fs::metadata(&path)?;
-                        let mtime = stat
+                        let mut mtime = stat
                             .modified()?
                             .duration_since(std::time::UNIX_EPOCH)?
                             .as_nanos();
+                        let mut size = stat.len();
+                        // SQLite writes new rows to the `-wal` file and moves them to the database later. An
+                        // empty one holds nothing, and reading a database can create it.
+                        if path.extension().is_some_and(|x| x == "db")
+                            && let Ok(wal) = std::fs::metadata(path.with_extension("db-wal"))
+                            && wal.len() > 0
+                        {
+                            let changed = wal.modified()?.duration_since(std::time::UNIX_EPOCH)?;
+                            mtime = mtime.max(changed.as_nanos());
+                            size += wal.len();
+                        }
                         #[cfg(unix)]
                         let (device, inode) = {
                             use std::os::unix::fs::MetadataExt;
@@ -1006,7 +1024,7 @@ fn collect_with_batch_limit(c: &Config, db: &mut Store, limit: Duration) -> Resu
                         let document = path.extension().is_some_and(|x| x == "json" || x == "db");
                         if let Some(cursor) = &old
                             && cursor.mtime == mtime
-                            && cursor.size == stat.len()
+                            && cursor.size == size
                             && cursor.device == device
                             && cursor.inode == inode
                             && (document || cursors::unchanged_tail(&path, cursor)?)
@@ -1095,7 +1113,7 @@ fn collect_with_batch_limit(c: &Config, db: &mut Store, limit: Duration) -> Resu
                         }
                         if document {
                             cursor.mtime = mtime;
-                            cursor.size = stat.len();
+                            cursor.size = size;
                             cursor.device = device;
                             cursor.inode = inode;
                         }
@@ -1839,7 +1857,7 @@ mod tests {
             .unwrap();
         serde_json::from_str(&source).unwrap()
     }
-    fn opencode_db(dir: &Path, schema: &str) -> (Config, Store) {
+    fn opencode_fixture(dir: &Path, schema: &str) -> (Config, Store) {
         let path = dir.join("opencode.db");
         rusqlite::Connection::open(&path)
             .unwrap()
@@ -1854,9 +1872,55 @@ mod tests {
         (c, Store::open(&dir.join("monitor.sqlite")).unwrap())
     }
     #[test]
+    fn a_relative_opencode_db_is_in_its_data_directory() {
+        let db = |name: Option<&str>| super::opencode_db(Path::new("/data"), name.map(Into::into));
+        assert_eq!(db(None), Path::new("/data/opencode/opencode.db"));
+        assert_eq!(db(Some("")), Path::new("/data/opencode/opencode.db"));
+        assert_eq!(db(Some("work.db")), Path::new("/data/opencode/work.db"));
+        #[cfg(unix)]
+        assert_eq!(db(Some("/other/work.db")), Path::new("/other/work.db"));
+    }
+    #[test]
+    fn opencode_rows_still_in_the_wal_file_are_read_on_the_next_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, mut db) = opencode_fixture(dir.path(), OPENCODE_V2);
+        let path = dir.path().join("opencode.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+        let t = 1_793_354_400_000_i64;
+        conn.execute(
+            "INSERT INTO session_v2 VALUES('ses','p',NULL,'/work','{\"id\":\"gpt-6.1-sol\"}',?,?)",
+            params![t, t],
+        )
+        .unwrap();
+        let message = |id: &str| {
+            conn.execute(
+                "INSERT INTO session_message VALUES(?,'ses','assistant',0,?,?,?)",
+                params![id, t, t, json!({"model": {"id": "gpt-6.1-sol"}, "content": [],
+                    "tokens": {"input": 100, "output": 20, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                    "time": {"created": t}}).to_string()],
+            )
+            .unwrap();
+        };
+        message("first");
+        collect(&c, &mut db).unwrap();
+        assert_eq!(opencode_source(&db)["responses"], 1);
+        let before = std::fs::metadata(&path).unwrap();
+        message("second");
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(
+            (before.len(), before.modified().unwrap()),
+            (after.len(), after.modified().unwrap()),
+            "the new row is only in the wal file"
+        );
+        collect(&c, &mut db).unwrap();
+        assert_eq!(opencode_source(&db)["responses"], 2);
+    }
+    #[test]
     fn opencode_without_a_known_message_table_is_unsupported() {
         let dir = tempfile::tempdir().unwrap();
-        let (c, mut db) = opencode_db(
+        let (c, mut db) = opencode_fixture(
             dir.path(),
             "CREATE TABLE session_message(id TEXT, data TEXT);",
         );
@@ -1890,7 +1954,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("web");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
-        let (c, mut db) = opencode_db(dir.path(), OPENCODE_V2);
+        let (c, mut db) = opencode_fixture(dir.path(), OPENCODE_V2);
         let t = 1_793_354_400_000_i64;
         let conn = rusqlite::Connection::open(dir.path().join("opencode.db")).unwrap();
         let session = |id: &str, parent: Option<&str>| {
@@ -2036,7 +2100,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("web");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
-        let (c, mut db) = opencode_db(dir.path(), OPENCODE_V2);
+        let (c, mut db) = opencode_fixture(dir.path(), OPENCODE_V2);
         let t = 1_793_354_400_000_i64;
         let conn = rusqlite::Connection::open(dir.path().join("opencode.db")).unwrap();
         conn.execute(
