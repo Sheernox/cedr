@@ -85,7 +85,7 @@ impl Context<'_> {
                 let (harness, _) = w.target.split_once('/').expect("built from a target");
                 readings.rested.insert(harness.to_string());
                 if w.state != "cooling" {
-                    readings.freed.insert(w.target.clone());
+                    readings.freed.insert(w.target.clone(), size);
                 }
             }
             let then = Context {
@@ -358,6 +358,26 @@ mod tests {
             &accounts,
         );
         assert_eq!((r.reason.as_deref(), r.next), (None, day(1)));
+    }
+
+    /// Small work may use a plan that is saving its week, but such a plan still ranks after one
+    /// with room, so the shared plan takes the first seat and the second stays empty.
+    #[test]
+    fn a_reset_leaves_the_windows_that_took_the_work_as_they_are() {
+        let route = "[harnesses.claude-b]\naccount = \"claude\"\nmodels = [\"opus\"]\n\
+                     [harnesses.claude-c]\naccount = \"claude\"\nmodels = [\"opus\"]\nenabled = false\n\
+                     [thresholds]\nconserve_sizes = [\"small\"]\n\
+                     [routes.r]\ncouncil = true\nquorum = 2\ncandidates = [{ target = \"claude/opus\", share = [\"claude-b\"] }, { target = \"claude-c/opus\", share = [\"claude-b\"] }]\n";
+        let next = |week_used: f64| {
+            let claude = json!([
+                {"id": "five_hour", "kind": "session", "percent": 100, "resetsAt": "2026-10-29T05:00:00Z"},
+                {"id": "seven_day", "kind": "weekly", "percent": week_used, "resetsAt": "2026-11-04T00:00:00Z"}
+            ]);
+            let plans = [("claude", claude), ("claude-b", week(10.0, 6))];
+            room(route, Size::Small, &[], &plans).next
+        };
+        assert_eq!(next(5.0), Some("2026-10-29T05:00:00Z".parse().unwrap()));
+        assert_eq!(next(85.0), None);
     }
 
     #[test]

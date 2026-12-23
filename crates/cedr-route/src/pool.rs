@@ -254,11 +254,16 @@ pub fn pool_with(
             usage: None,
         };
     }
-    let freed = readings.freed.contains(&format!("{harness}/{model}"));
+    let freed = readings.freed.get(&format!("{harness}/{model}")).copied();
+    let refused = |state: State| freed.is_some_and(|size| !t.takes(state, size));
     let unknown = |summary: String| Pool {
-        state: if freed { State::Ready } else { State::Unknown },
+        state: if refused(State::Unknown) {
+            State::Ready
+        } else {
+            State::Unknown
+        },
         summary,
-        usage: freed.then_some(0.0),
+        usage: refused(State::Unknown).then_some(0.0),
     };
     let Some(entry) = readings.entries.get(harness) else {
         return unknown(format!("{harness} no reading"));
@@ -285,8 +290,6 @@ pub fn pool_with(
     let mut shown = Vec::new();
     let mut seen = BTreeSet::new();
     let mut usage: f64 = 0.0;
-    // What is left of `usage` once the windows that are full have reset.
-    let mut kept: f64 = 0.0;
     for w in &entry.windows {
         let family = families.iter().find(|(id, _)| *id == w.id).map(|(_, f)| *f);
         if let Some(f) = family
@@ -299,15 +302,15 @@ pub fn pool_with(
         // A window read earlier than its entry (carried over from an older reading) ages on its own.
         let stale = w.fetched_at.is_some_and(|at| is_stale(at, now, t));
         let (here, _) = window_state(w, stale, now, t);
+        if refused(here) {
+            continue;
+        }
         state = state.max(here);
         // A window past its reset still shows the previous cycle's use, so it counts as unknown.
         let pct = match (here, w.percent) {
             (State::Unknown, _) | (_, None) => "?".to_string(),
             (_, Some(p)) => {
                 usage = usage.max(p);
-                if here == State::Ready {
-                    kept = kept.max(p);
-                }
                 format!("{}", round_pct(p))
             }
         };
@@ -321,7 +324,7 @@ pub fn pool_with(
         shown.push(format!("{label}{sep}{pct}%"));
     }
     let missing: Vec<&str> = expect.difference(&seen).copied().collect();
-    if !missing.is_empty() {
+    if !missing.is_empty() && !refused(State::Unknown) {
         shown.push(format!("missing {}", missing.join(",")));
         state = state.max(State::Unknown);
     }
@@ -330,13 +333,6 @@ pub fn pool_with(
     } else {
         shown.join(" ")
     };
-    if freed {
-        return Pool {
-            state: State::Ready,
-            summary: format!("{harness} {body}"),
-            usage: Some(kept),
-        };
-    }
     Pool {
         state,
         summary: format!("{harness} {body}"),
