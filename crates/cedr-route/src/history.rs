@@ -778,9 +778,85 @@ pub struct CouncilStatRow {
     pub revised: usize,
     pub passed_after_revision: usize,
     pub blocking_findings_per_merge: f64,
+    /// Merges recorded without a run, which `runs` cannot count.
+    pub unlinked_merges: usize,
+    pub runs: CouncilRuns,
 }
 
-/// Merge totals and revision outcomes, grouped by route.
+/// How far council runs got: one run is a plan with every merge of it, however many revisions.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CouncilRuns {
+    pub planned: usize,
+    pub merged: usize,
+    /// Runs with a merge that had its quorum.
+    pub quorum: usize,
+    /// The last merge's gate, for runs with nothing left to do.
+    pub passed: usize,
+    pub blocked: usize,
+    pub incomplete: usize,
+    /// The last merge asks for a revision.
+    pub revising: usize,
+    /// No merge yet.
+    pub waiting: usize,
+}
+
+/// What the history holds of one council run.
+struct Run<'a> {
+    route: Option<&'a str>,
+    started: &'a str,
+    quorum: bool,
+    last: Option<(&'a str, Gate, Next)>,
+}
+
+/// Every council run by its id, from its plan's picks and its merges. A cascade's judge or
+/// escalation pick carries its draft's run, but is not a plan.
+fn council_runs(records: &[Record]) -> HashMap<&str, Run<'_>> {
+    let mut runs: HashMap<&str, Run<'_>> = HashMap::new();
+    for r in records {
+        let (run, at, route) = match r {
+            Record::Pick {
+                run: Some(run),
+                at,
+                route,
+                judges: None,
+                escalates: None,
+                ..
+            } => (run, at, Some(route.as_str())),
+            Record::Council {
+                run: Some(run),
+                at,
+                route,
+                ..
+            } => (run, at, route.as_deref()),
+            _ => continue,
+        };
+        let entry = runs.entry(run).or_insert(Run {
+            route,
+            started: at,
+            quorum: false,
+            last: None,
+        });
+        if at.as_str() < entry.started {
+            entry.started = at;
+        }
+        if let Record::Council {
+            gate,
+            next,
+            quorum,
+            reviewers,
+            ..
+        } = r
+        {
+            entry.quorum |= reviewers.len() >= *quorum;
+            if entry.last.is_none_or(|(last, ..)| at.as_str() >= last) {
+                entry.last = Some((at, *gate, *next));
+            }
+        }
+    }
+    runs
+}
+
+/// Merge totals, revision outcomes and run progress, grouped by route.
 pub fn council_stats(
     path: &Path,
     route: Option<&str>,
@@ -828,6 +904,9 @@ pub fn council_stats(
             .filter(|(s, _)| *s <= block)
             .map(|(_, n)| n)
             .sum::<usize>();
+        if run.is_none() {
+            row.unlinked_merges += 1;
+        }
         if let Some(run) = run {
             let entry = runs.entry(run.as_str()).or_insert((false, at, *gate));
             entry.0 |= *round >= 2;
@@ -837,13 +916,38 @@ pub fn council_stats(
             }
         }
     }
+    // A run counts from the day it started, so a period's outcomes add up to the runs it planned.
+    for run in council_runs(&records).into_values() {
+        if route.is_some() && route != run.route || !included(run.started, since.as_deref()) {
+            continue;
+        }
+        let rid = run.route.map(str::to_owned);
+        let (row, ..) = rows.entry(rid.clone()).or_insert_with(|| {
+            let row = CouncilStatRow {
+                route: rid,
+                ..Default::default()
+            };
+            (row, 0, HashMap::new())
+        });
+        let counts = &mut row.runs;
+        counts.planned += 1;
+        counts.merged += usize::from(run.last.is_some());
+        counts.quorum += usize::from(run.quorum);
+        *match run.last {
+            None => &mut counts.waiting,
+            Some((_, _, Next::Revise)) => &mut counts.revising,
+            Some((_, Gate::Pass, _)) => &mut counts.passed,
+            Some((_, Gate::Block, _)) => &mut counts.blocked,
+            Some((_, Gate::Incomplete, _)) => &mut counts.incomplete,
+        } += 1;
+    }
     Ok(rows
         .into_values()
         .map(|(mut row, blocking, runs)| {
             row.revised = runs.values().filter(|r| r.0).count();
             row.passed_after_revision = runs.values().filter(|r| r.0 && r.2 == Gate::Pass).count();
             row.blocking_findings_per_merge =
-                (blocking as f64 / row.merges as f64 * 10.0).round() / 10.0;
+                (blocking as f64 / row.merges.max(1) as f64 * 10.0).round() / 10.0;
             row
         })
         .collect())
@@ -985,6 +1089,80 @@ mod tests {
     }
 
     #[test]
+    fn council_runs_show_how_far_each_plan_got() {
+        use crate::council::{self, Report, Settings};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history");
+        let plan = |run: &str, judges: Option<&str>, at| {
+            let mut p = pick(&[run], "codex/sol");
+            p.run = Some(run.into());
+            p.judges = judges.map(Into::into);
+            record_pick(&path, &p, Size::Small, at).unwrap();
+        };
+        let day = chrono::Duration::days(1);
+        plan("r-old", None, now() - day);
+        for run in ["r-waiting", "r-revising", "r-short"] {
+            plan(run, None, now());
+        }
+        plan("r-cascade", Some("p-draft"), now());
+        let merge = |run: Option<&str>, members: usize, blocks: bool| {
+            let reports: Vec<_> = (0..members)
+                .map(|m| {
+                    let findings = if blocks {
+                        serde_json::json!([{"file": "a.rs", "line": 1, "severity": "P1", "claim": "c"}])
+                    } else {
+                        serde_json::json!([])
+                    };
+                    let report = serde_json::json!({"member": format!("m{m}"), "findings": findings});
+                    Report::from_json(report, None).unwrap()
+                })
+                .collect();
+            let settings = Settings {
+                quorum: 2,
+                block: Severity::P1,
+                rounds: Some(1),
+                round: 1,
+                strict: false,
+            };
+            let mut merged = council::merge(&reports, settings);
+            record_council(&path, &mut merged, Some("review.code"), run, now()).unwrap();
+        };
+        merge(Some("r-old"), 2, false);
+        merge(Some("r-revising"), 2, true);
+        merge(Some("r-short"), 1, false);
+        merge(None, 2, false);
+        let row = |since| {
+            council_stats(&path, Some("review.code"), since)
+                .unwrap()
+                .remove(0)
+        };
+        let all = CouncilRuns {
+            planned: 4,
+            merged: 3,
+            quorum: 2,
+            passed: 1,
+            blocked: 0,
+            incomplete: 1,
+            revising: 1,
+            waiting: 1,
+        };
+        assert_eq!(row(None).runs, all);
+        assert_eq!((row(None).merges, row(None).unlinked_merges), (4, 1));
+        // The old run started before the period, so its later merge does not add an outcome.
+        let since = (now()).format("%Y-%m-%d").to_string();
+        assert_eq!(
+            row(Some(&since)).runs,
+            CouncilRuns {
+                planned: 3,
+                merged: 2,
+                quorum: 1,
+                passed: 0,
+                ..all
+            }
+        );
+    }
+
+    #[test]
     fn council_counts_revisions_latest_gates_and_blocking_groups() {
         use crate::council::{self, Report, Settings};
         let dir = tempfile::tempdir().unwrap();
@@ -1052,6 +1230,20 @@ mod tests {
             (2, 1, 1, 0, 1, 1)
         );
         assert_eq!(r.blocking_findings_per_merge, 0.5);
+        // Two merges of one plan are one passed run, counted on the route that planned it.
+        let planned = rows
+            .iter()
+            .find(|r| r.route.as_deref() == Some("review.code"));
+        assert_eq!(
+            planned.unwrap().runs,
+            CouncilRuns {
+                planned: 1,
+                merged: 1,
+                quorum: 1,
+                passed: 1,
+                ..Default::default()
+            }
+        );
         assert!(
             council_stats(&path, None, Some("2026-10-30"))
                 .unwrap()

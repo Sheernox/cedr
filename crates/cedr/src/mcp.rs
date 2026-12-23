@@ -749,7 +749,9 @@ impl RouteServer {
         })
         .await
     }
-    #[tool(description = "Council merge totals and revision outcomes per route.")]
+    #[tool(
+        description = "Council merge totals, revision outcomes and run progress (planned, merged, quorum, outcome, waiting) per route."
+    )]
     async fn council_stats(&self, Parameters(a): Parameters<StatsArgs>) -> CallToolResult {
         blocking(move || {
             Ok(json(history::council_stats(

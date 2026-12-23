@@ -370,6 +370,19 @@ pub fn run(command: CouncilCommand, config: &route::ConfigArg) -> Result<ExitCod
                             r.passed_after_revision,
                             r.blocking_findings_per_merge
                         );
+                        let n = &r.runs;
+                        println!(
+                            "  runs planned {} merged {} quorum {} passed {} blocked {} incomplete {} revising {} waiting {} unlinked_merges {}",
+                            n.planned,
+                            n.merged,
+                            n.quorum,
+                            n.passed,
+                            n.blocked,
+                            n.incomplete,
+                            n.revising,
+                            n.waiting,
+                            r.unlinked_merges
+                        );
                     }
                 }
             }
