@@ -2,6 +2,50 @@
 
 Every release of the `cedr` CLI, newest first. The GitHub release notes for a version are its entry here. The design contracts are [docs/route.md](docs/route.md) (Route and the MCP server), [docs/council.md](docs/council.md) (Council), [docs/design.md](docs/design.md) (Guard), [docs/sync.md](docs/sync.md) (Sync), [docs/monitor.md](docs/monitor.md) (Monitor), [docs/compare.md](docs/compare.md) (Compare), [docs/bench.md](docs/bench.md) (Bench), [docs/doctor.md](docs/doctor.md), [docs/update.md](docs/update.md) and [docs/telemetry.md](docs/telemetry.md); the user guides are at [cedr.dev/docs](https://cedr.dev/docs).
 
+## v0.23.0 (2026-12-22)
+
+<img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.23.0.png" alt="cedr v0.23.0: live limits" width="770">
+
+**v0.23.0** · 11 changes from 1 contributor
+
+### Highlights
+**`cedr monitor limits --watch` keeps your plan limits on screen.** It reads every plan again each minute, or every `--interval` seconds, and shows how fast each window is being used. Add `--notify` for a desktop notification when a window reaches 90% and again at 100%. Notifications work on Linux and macOS. See [docs/monitor.md](docs/monitor.md).
+
+**`cedr route pools --explain` says where each plan reading came from.** It names the source, its age, and why a window reads `unknown`: stale, without a percent, or past its reset. The output holds no URLs, commands or paths, so you can share it. See [docs/route.md](docs/route.md), Where a reading came from.
+
+**`cedr sync install-hook` stops drifted files before they are committed.** The git hook runs `cedr sync check` and `cedr guard verify`, offline, in repositories that use them. It never replaces a hook cedr didn't write, and `--remove` takes it out. The repository also publishes both checks for the pre-commit framework. See [docs/sync.md](docs/sync.md), Pre-commit.
+
+**`cedr doctor --product guard` checks one product at a time.** Without `--push`, these checks need no key and never contact the hosted app. Add `--push` to check what uploads need too. See [docs/doctor.md](docs/doctor.md), One product.
+
+### Features
+- **Doctor:** the summary line names the failed checks, and JSON output lists them in `failed`.
+- **Council:** `cedr council stats` counts how many runs were planned, merged, reached quorum and passed, and how many are still waiting or in revision.
+- **Guard:** `cedr guard push --updates` sends how many changes of each kind an update makes. It sends counts only, never hosts, descriptions or schemas.
+- **MCP:** the `doctor` tool takes `products` and `push`, and `route_pools` takes `explain`.
+- **Prices:** the price table lists Claude Opus 5.6, Claude Sonnet 5.6 and Gemini Helium.
+
+### Fixes
+- **opencode usage:** Monitor picks up new opencode usage as soon as it is written. Previously it could miss messages until opencode merged its write-ahead log into the database. A relative `OPENCODE_DB` now resolves inside opencode's data directory.
+
+<details>
+<summary>Full changelog</summary>
+
+#### What's Changed
+* feat(monitor): price gemini helium at google's list rate
+* feat(monitor): price claude opus 5.6 and sonnet 5.6
+* fix(monitor): reread opencode when only its wal file changed
+* feat(guard): report surface change counts by kind in update pushes
+* feat(council): show how far each council run got in council stats
+* feat(sync): stop drifted commits with a pre-commit hook
+* feat(doctor): diagnose one product at a time
+* feat(route): explain where each plan reading came from
+* feat(monitor): watch plan limits live and notify near the limit
+* fix: count only council runs and notice every plan reset
+* chore(release): live limits, reading explanations and a commit hook in cedr 0.23.0
+
+**Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.22.1...v0.23.0
+</details>
+
 ## v0.22.1 (2026-12-16)
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.22.1.png" alt="cedr v0.22.1: fewer writes" width="770">
