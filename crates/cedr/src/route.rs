@@ -135,6 +135,9 @@ pub enum RouteCommand {
     },
     /// State of every harness's plan
     Pools {
+        /// Show which source each reading came from, its age and any missing window
+        #[arg(long)]
+        explain: bool,
         #[arg(long, value_enum, default_value_t = ListFormat::Text)]
         format: ListFormat,
         /// Readings JSON replacing the configured sources (`-` for stdin)
@@ -671,6 +674,82 @@ fn write_sync_log(message: &str) {
     }
 }
 
+fn age(seconds: i64) -> String {
+    match seconds {
+        ..0 => "in the future".into(),
+        0..60 => format!("{seconds}s ago"),
+        60..3600 => format!("{}m ago", seconds / 60),
+        3600..86400 => format!("{}h ago", seconds / 3600),
+        _ => format!("{}d ago", seconds / 86400),
+    }
+}
+
+fn explain_text(e: &cedr_route::explain::Explanation) -> String {
+    use cedr_route::readings::{Served, SourceResult};
+    use std::fmt::Write;
+    // Window ids and families can come from a feed.
+    let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+    let mut out = String::new();
+    for p in &e.plans {
+        let _ = writeln!(out, "{:8} {}", p.state.as_str(), clean(&p.summary));
+        if let Some(source) = p.source {
+            let how = match p.served {
+                Some(Served::Cached) => " (cached)",
+                Some(Served::Fallback) => " (last cached copy; its read failed)",
+                _ => "",
+            };
+            let read = p.age_seconds.map_or("read at an unknown time".into(), |s| {
+                format!("read {}", age(s))
+            });
+            let error = if p.error {
+                "; it reported an error"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                "  from {source}{how}, {read}, usable for {}s{error}",
+                p.fresh_seconds
+            );
+        }
+        for w in &p.windows {
+            let family = w.family.as_ref().map(|f| format!(" {} only", clean(f)));
+            let percent = w.percent.map_or("?".into(), |n| format!("{n:.0}%"));
+            let reason = w.reason.map(|r| format!(" ({r})"));
+            let reader = w.reader.map(|r| format!(", {r}"));
+            let read = w.age_seconds.map(|s| format!(", {}", age(s)));
+            let _ = writeln!(
+                out,
+                "  {}{} {percent} {}{}{}{}",
+                clean(&w.window),
+                family.unwrap_or_default(),
+                w.state.as_str(),
+                reason.unwrap_or_default(),
+                reader.unwrap_or_default(),
+                read.unwrap_or_default()
+            );
+        }
+        if !p.missing.is_empty() {
+            let _ = writeln!(out, "  missing {}", clean(&p.missing.join(", ")));
+        }
+    }
+    let _ = writeln!(out, "Sources, first to last:");
+    for (i, s) in e.sources.iter().enumerate() {
+        let supplied = s.supplied.join(", ");
+        let result = match (s.result, supplied.is_empty()) {
+            (SourceResult::Covered, _) => "not read: an earlier source has its plan".into(),
+            (SourceResult::Failed, _) => "failed".into(),
+            (_, true) => "read, but supplied no plan".into(),
+            (_, false) => format!("supplied {supplied}"),
+        };
+        let _ = writeln!(out, "  {} {:18} {result}", i + 1, s.source);
+    }
+    if e.sources.is_empty() {
+        let _ = writeln!(out, "  none configured");
+    }
+    out
+}
+
 pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
     let config = config.config.as_deref();
     match command {
@@ -775,8 +854,23 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
             record(&p, Size::Medium, &sources, config)?;
             Ok(print_pick(&p, format))
         }
-        RouteCommand::Pools { format, readings } => {
+        RouteCommand::Pools {
+            explain,
+            format,
+            readings,
+        } => {
             let session = open(config, readings.as_deref(), None)?;
+            if explain {
+                let e = session.context().explain();
+                match format {
+                    ListFormat::Json => println!(
+                        "{}",
+                        serde_json::to_string_pretty(&e).expect("explanation serializes")
+                    ),
+                    ListFormat::Text => print!("{}", explain_text(&e)),
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             let rows = session.context().pools();
             match format {
                 ListFormat::Json => println!(

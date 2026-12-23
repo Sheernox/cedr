@@ -11,7 +11,7 @@ use crate::config::{self, Loaded};
 use crate::error::{Error, Result};
 use crate::machine::{self, Stale};
 use crate::pick::Context;
-use crate::readings::{self, Readings};
+use crate::readings::{self, Origin, Readings, Served, SourceReport, SourceResult};
 
 pub struct Session {
     pub loaded: Loaded,
@@ -47,7 +47,17 @@ impl Session {
         let mut readings = match &overrides.readings {
             Some(doc) => {
                 let mut r = Readings::default();
-                r.merge(&loaded.config, doc);
+                let origin = Origin {
+                    source: "override",
+                    served: Served::Read,
+                    windows: Default::default(),
+                };
+                let supplied = r.merge_from(&loaded.config, doc, origin);
+                r.sources.push(SourceReport {
+                    source: "override",
+                    result: SourceResult::Read,
+                    supplied,
+                });
                 r
             }
             None => {

@@ -13,6 +13,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -48,6 +49,47 @@ pub struct Entry {
     pub windows: Vec<Window>,
 }
 
+/// How a source answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Served {
+    /// Read now.
+    Read,
+    /// Reused within the source's `cache_seconds`.
+    Cached,
+    /// The read failed, so the last cached document stands in for it.
+    Fallback,
+}
+
+/// The source a harness's entry came from, for `cedr route pools --explain`.
+#[derive(Debug, Clone)]
+pub struct Origin {
+    pub source: &'static str,
+    pub served: Served,
+    /// Which part of the source each window came from, when it merges several.
+    pub windows: HashMap<String, &'static str>,
+}
+
+/// What a pick got from one configured source. Kinds only: a URL or command may carry a token.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceReport {
+    pub source: &'static str,
+    pub result: SourceResult,
+    /// The plans whose reading it supplied; an earlier source's reading wins.
+    pub supplied: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceResult {
+    Read,
+    Cached,
+    Fallback,
+    /// Not read: an earlier source already read its plan.
+    Covered,
+    Failed,
+}
+
 /// Readings keyed by harness id (aliases already resolved).
 #[derive(Debug, Clone, Default)]
 pub struct Readings {
@@ -61,6 +103,10 @@ pub struct Readings {
     pub options: HashMap<String, HashMap<String, Vec<String>>>,
     /// The subscription each plan harness is signed in with, when a source names it.
     pub plans: HashMap<String, String>,
+    /// Where each entry came from.
+    pub origins: HashMap<String, Origin>,
+    /// Every configured source in order, with what it gave.
+    pub sources: Vec<SourceReport>,
 }
 
 /// Parses an RFC 3339 timestamp; one without an offset is unusable, never assumed UTC.
@@ -151,6 +197,22 @@ impl Readings {
                 }
             }
         }
+    }
+
+    /// Merges a source's document and records which entries it supplied.
+    pub fn merge_from(&mut self, config: &Config, doc: &Value, origin: Origin) -> Vec<String> {
+        self.merge(config, doc);
+        let mut supplied: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|id| !self.origins.contains_key(*id))
+            .cloned()
+            .collect();
+        supplied.sort();
+        for id in &supplied {
+            self.origins.insert(id.clone(), origin.clone());
+        }
+        supplied
     }
 
     /// `efforts`: `{"<harness>": {"<model id>": {"option": "<id>", "values": [...]}}}`, the first
@@ -266,16 +328,35 @@ pub fn collect(config: &Config, config_dir: &Path, now: DateTime<Utc>) -> (Readi
             ReadingsSource::ClaudeStatusline { .. } => claude_caches.next().flatten(),
             _ => None,
         };
-        if covered(config, &readings, source) {
-            continue;
-        }
-        match fetch(config, source, config_dir, now, claude_cache.as_deref()) {
-            Ok(Fetched { doc, warning }) => {
-                readings.merge(config, &doc);
-                warnings.extend(warning);
+        let (result, supplied) = if covered(config, &readings, source) {
+            (SourceResult::Covered, Vec::new())
+        } else {
+            match fetch(config, source, config_dir, now, claude_cache.as_deref()) {
+                Ok(f) => {
+                    let origin = Origin {
+                        source: source.kind(),
+                        served: f.served,
+                        windows: f.windows,
+                    };
+                    warnings.extend(f.warning);
+                    let result = match f.served {
+                        Served::Read => SourceResult::Read,
+                        Served::Cached => SourceResult::Cached,
+                        Served::Fallback => SourceResult::Fallback,
+                    };
+                    (result, readings.merge_from(config, &f.doc, origin))
+                }
+                Err(w) => {
+                    warnings.push(w);
+                    (SourceResult::Failed, Vec::new())
+                }
             }
-            Err(w) => warnings.push(w),
-        }
+        };
+        readings.sources.push(SourceReport {
+            source: source.kind(),
+            result,
+            supplied,
+        });
     }
     (readings, warnings)
 }
@@ -310,11 +391,18 @@ fn covered(config: &Config, readings: &Readings, source: &ReadingsSource) -> boo
 struct Fetched {
     doc: Value,
     warning: Option<String>,
+    served: Served,
+    windows: HashMap<String, &'static str>,
 }
 
 impl From<Value> for Fetched {
     fn from(doc: Value) -> Self {
-        Fetched { doc, warning: None }
+        Fetched {
+            doc,
+            warning: None,
+            served: Served::Read,
+            windows: HashMap::new(),
+        }
     }
 }
 
@@ -410,8 +498,8 @@ fn fetch(
                 config.limits(Some(h), None).fresh_seconds
             });
             Ok(Fetched {
-                doc,
                 warning: (!warnings.is_empty()).then(|| warnings.join("; ")),
+                ..doc.into()
             })
         }
         ReadingsSource::Codex {
@@ -457,14 +545,22 @@ fn claude(harness: &str, cache: Option<&Path>) -> Result<Fetched, String> {
             .map_err(|e| format!("claude readings unavailable ({e})")),
         None => Ok(None),
     };
+    const STATUSLINE: &str = "statusline";
+    const USAGE_CACHE: &str = "usage-cache";
     let fetched = |d: &Value| parse_ts(&d["harnesses"][0]["fetchedAt"]);
+    let one = |doc: Value, reader| Fetched {
+        windows: window_ids(&doc, reader),
+        ..doc.into()
+    };
     match (capture, cache) {
         (Ok(Some(c)), Ok(Some(u))) => {
-            let (mut newer, older) = if fetched(&u) > fetched(&c) {
-                (u, c)
+            let (mut newer, older, readers) = if fetched(&u) > fetched(&c) {
+                (u, c, (USAGE_CACHE, STATUSLINE))
             } else {
-                (c, u)
+                (c, u, (STATUSLINE, USAGE_CACHE))
             };
+            let mut windows = window_ids(&older, readers.1);
+            windows.extend(window_ids(&newer, readers.0));
             // The capture has no model windows, so the newer document keeps the other's windows
             // it lacks rather than dropping a limit. Each keeps its own `fetchedAt`, so it ages
             // into unknown under whatever freshness threshold the pick applies.
@@ -487,18 +583,32 @@ fn claude(harness: &str, cache: Option<&Path>) -> Result<Fetched, String> {
             if let Some(ws) = newer["harnesses"][0]["windows"].as_array_mut() {
                 ws.extend(extra);
             }
-            Ok(newer.into())
+            Ok(Fetched {
+                windows,
+                ..newer.into()
+            })
         }
         // Model windows come only from the cache, so losing it is worth saying.
         (Ok(Some(c)), Err(e)) => Ok(Fetched {
-            doc: c,
             warning: Some(format!("{e}; model windows are missing")),
+            ..one(c, STATUSLINE)
         }),
-        (Ok(Some(d)), _) | (_, Ok(Some(d))) => Ok(d.into()),
+        (Ok(Some(d)), _) => Ok(one(d, STATUSLINE)),
+        (_, Ok(Some(d))) => Ok(one(d, USAGE_CACHE)),
         // Neither a capture nor a cache yet: no reading (`cedr doctor` says why).
         (Ok(None), Ok(None)) => Ok(json!({}).into()),
         (Err(e), _) | (_, Err(e)) => Err(e),
     }
+}
+
+/// Marks every window of a single-harness document with the reader it came from.
+fn window_ids(doc: &Value, reader: &'static str) -> HashMap<String, &'static str> {
+    doc["harnesses"][0]["windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| Some((w["id"].as_str()?.split('@').next()?.to_string(), reader)))
+        .collect()
 }
 
 fn cache_path(key: &str) -> PathBuf {
@@ -533,7 +643,10 @@ fn cached(
     ) {
         let age = (now - at).num_seconds();
         if (0..cache_seconds).contains(&age) {
-            return Ok(data.clone().into());
+            return Ok(Fetched {
+                served: Served::Cached,
+                ..data.clone().into()
+            });
         }
     }
     match get() {
@@ -552,8 +665,9 @@ fn cached(
         }
         Err(e) => match old_data {
             Some(data) => Ok(Fetched {
-                doc: data.clone(),
                 warning: Some(format!("{e}; using the last cached readings")),
+                served: Served::Fallback,
+                ..data.clone().into()
             }),
             None => Err(e),
         },

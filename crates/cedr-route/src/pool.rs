@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::config::{Config, Limits};
-use crate::readings::{Readings, WindowKind};
+use crate::readings::{Readings, Window, WindowKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -187,6 +187,32 @@ pub fn model_windows<'a>(
     families
 }
 
+pub fn is_stale(at: DateTime<Utc>, now: DateTime<Utc>, t: &Limits) -> bool {
+    (now - at).num_milliseconds() as f64 / 1000.0 > t.fresh_seconds as f64
+}
+
+/// One window's state under `t`, and why when that is unknown. `stale` is the caller's: a pool
+/// answers for a stale entry as a whole.
+pub fn window_state(
+    w: &Window,
+    stale: bool,
+    now: DateTime<Utc>,
+    t: &Limits,
+) -> (State, Option<&'static str>) {
+    let (out, conserve) = match w.kind {
+        WindowKind::Session => (t.session_out, t.session_conserve),
+        WindowKind::Weekly => (t.weekly_out, t.weekly_conserve),
+    };
+    match (w.percent, w.resets_at) {
+        _ if stale => (State::Unknown, Some("stale")),
+        (None, _) => (State::Unknown, Some("no percent")),
+        (Some(_), Some(reset)) if reset <= now => (State::Unknown, Some("past its reset")),
+        (Some(p), _) if p >= out => (State::Out, None),
+        (Some(p), _) if p >= conserve => (State::Conserve, None),
+        _ => (State::Ready, None),
+    }
+}
+
 /// A plan's pool under its own thresholds, for answers about the plan rather than one route.
 pub fn pool(
     harness: &str,
@@ -245,9 +271,8 @@ pub fn pool_with(
     if entry.error {
         return unknown(format!("{harness} probe error"));
     }
-    match entry.fetched_at {
-        Some(at) if (now - at).num_milliseconds() as f64 / 1000.0 <= t.fresh_seconds as f64 => {}
-        _ => return unknown(format!("{harness} stale")),
+    if entry.fetched_at.is_none_or(|at| is_stale(at, now, t)) {
+        return unknown(format!("{harness} stale"));
     }
     expect.extend(
         families
@@ -269,25 +294,8 @@ pub fn pool_with(
         seen.insert(w.id.as_str());
         let session = w.kind == WindowKind::Session;
         // A window read earlier than its entry (carried over from an older reading) ages on its own.
-        let stale = w.fetched_at.is_some_and(|at| {
-            (now - at).num_milliseconds() as f64 / 1000.0 > t.fresh_seconds as f64
-        });
-        let here = match (w.percent, w.resets_at) {
-            _ if stale => State::Unknown,
-            (None, _) => State::Unknown,
-            (Some(_), Some(reset)) if reset <= now => State::Unknown,
-            (Some(p), _) if p >= if session { t.session_out } else { t.weekly_out } => State::Out,
-            (Some(p), _)
-                if p >= if session {
-                    t.session_conserve
-                } else {
-                    t.weekly_conserve
-                } =>
-            {
-                State::Conserve
-            }
-            _ => State::Ready,
-        };
+        let stale = w.fetched_at.is_some_and(|at| is_stale(at, now, t));
+        let (here, _) = window_state(w, stale, now, t);
         state = state.max(here);
         // A window past its reset still shows the previous cycle's use, so it counts as unknown.
         let pct = match (here, w.percent) {

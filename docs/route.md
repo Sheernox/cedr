@@ -219,6 +219,24 @@ model = "argon"
 
 The window ids are whatever the source and the routes agree on; these are the conventional ones. A window the routes do not declare as a model window applies to every model, unless the source limits it with `model` or its id names a family that only some of the offered models carry (see Pool state). A source that cannot read the quota reports `"error"` (the plan reads as unknown), never a 0% window.
 
+## Where a reading came from
+
+`cedr route pools --explain` tells a used-up plan from an old or missing reading. It names source kinds, ages and window ids, never a URL, a command or a path, so its output can be shared. JSON:
+
+```json
+{"sources": [{"source": "t3", "result": "read", "supplied": ["claude", "codex"]}, {"source": "codex", "result": "covered", "supplied": []}],
+ "plans": [{"harness": "claude", "state": "ready", "summary": "claude s12% w40%", "source": "t3", "served": "read",
+            "fetched_at": "2026-12-22T18:00:00Z", "age_seconds": 41, "fresh_seconds": 600, "error": false,
+            "windows": [{"window": "seven_day", "family": null, "percent": 40.0, "resets_at": "2026-12-26T18:00:00Z",
+                         "fetched_at": "2026-12-22T18:00:00Z", "age_seconds": 41, "state": "ready", "reason": null}],
+            "missing": []}]}
+```
+
+- `sources` lists the `[[readings]]` sources in order, each by its `kind`. `result` is `read`, `cached` (reused within `cache_seconds`), `fallback` (the read failed, so the last cached copy was used), `covered` (not read, since an earlier source read its plan) or `failed`. `supplied` names the plans whose reading it gave: the first source to name a plan wins. `--readings` is one source, `override`.
+- Each harness has one row in `plans`. `source` and `served` (`read`, `cached` or `fallback`) say where its reading came from, null without one. The reading counts for `fresh_seconds`; after that the plan is `unknown`. `error` is true when the source said it could not read the plan.
+- A window's `family` is the model family it is limited to. Its age is its own when it was read earlier than the rest. `reason` says why its state is `unknown`: `stale`, `no percent` or `past its reset`. `reader` appears for `claude-statusline`, which merges two: `statusline` (the capture) or `usage-cache` (Claude Code's own cache).
+- `missing` lists windows the config expects, in `expect` or `[model_windows]`, that the reading lacks.
+
 ## Machine checks
 
 An org's shared routes assume every member has the same plans; each machine checks that for itself, every time it builds pools (`pick`, `pools`, `council plan`, the sync snapshot):
@@ -395,7 +413,7 @@ All take `--config PATH`; picks also take `--readings`, `--models`, `--no-record
 | `cedr route pick <route> [--size small\|medium\|large] [--avoid H]... [--session-key KEY] [--judges P \| --escalates P] [--format text\|json\|t3]` | Pick and record; `--judges`/`--escalates` link a cascade's judge or escalation to its draft pick `P`; `--session-key` keeps a session on its account (see Accounts) |
 | `cedr route uncool <harness>` | End the rest a pick's `--avoid` started; prints `<harness>: rest ended` or `<harness>: not resting` (exit 2 for a harness the routes do not define) |
 | `cedr route manual <harness>/<model> [--effort E] [--format ...]` | Tag a named model and record |
-| `cedr route pools [--format text\|json]` | Each harness's state, plus one row per model window family a route's target uses, by its name or any offered version it stands for (an evaluation may hold a pick to an older one) |
+| `cedr route pools [--explain] [--format text\|json]` | Each harness's state, plus one row per model window family a route's target uses, by its name or any offered version it stands for (an evaluation may hold a pick to an older one). `--explain` shows where each reading came from instead (see Where a reading came from) |
 | `cedr route list` | Routes with their tier chains, a candidate with `requires` followed by `[requires <grant>, ...]`, a route with `requires` followed by `requires <grant>, ...`, and `judge <route> -> <escalate route or self>` after a cascade's chain |
 | `cedr route show <route> [--readings F] [--models F] [--format text\|json]` | What the route would pick at each size right now, and each candidate's model, state, sizes taken and thresholds; records nothing |
 | `cedr route models [--readings F] [--models F] [--format text\|json]` | The model ids each harness offers, for use in targets |
@@ -498,7 +516,7 @@ Sync destinations and machine settings come from `--config`, `$CEDR_ROUTES`, or 
 | `route_pick` | `route`, `size?`, `avoid?`, `session?`, `models?`, `judges?`, `escalates?` | The pick JSON above |
 | `route_manual` | `target`, `effort?` | The pick JSON |
 | `route_verdict` | `id`, `verdict`, `task?`, `note?`, `session?` | `{"recorded": true}` |
-| `route_pools` | none | Pool rows |
+| `route_pools` | `explain?` | Pool rows, or with `explain` the `--explain` JSON |
 | `route_grants` | none | The JSON of `cedr route grants` |
 | `route_uncool` | `harness` | `{"harness": ..., "was_resting": true\|false}`; an unknown harness is an error |
 | `route_list` | none | Routes with tiers (candidates with `requires`), `requires`, and `judge` and `escalate` (null when unset) |

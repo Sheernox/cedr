@@ -227,6 +227,13 @@ pub struct RepoArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+struct PoolsArgs {
+    /// Return {sources, plans}: where each reading came from and why a plan is unknown
+    explain: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 struct DoctorArgs {
     /// Repository root, default current directory
     path: Option<PathBuf>,
@@ -660,10 +667,20 @@ impl RouteServer {
         .await
     }
 
-    #[tool(description = "State of every harness's plan: ready, conserve, unknown or out.")]
-    async fn route_pools(&self) -> CallToolResult {
+    #[tool(
+        description = "State of every harness's plan: ready, conserve, unknown or out. With explain, which readings source each came from, its age and any missing window."
+    )]
+    async fn route_pools(&self, Parameters(a): Parameters<PoolsArgs>) -> CallToolResult {
         let me = self.clone();
-        blocking(move || Ok(json(me.session(None)?.context().pools()))).await
+        blocking(move || {
+            let session = me.session(None)?;
+            Ok(if a.explain.unwrap_or(false) {
+                json(session.context().explain())
+            } else {
+                json(session.context().pools())
+            })
+        })
+        .await
     }
 
     #[tool(

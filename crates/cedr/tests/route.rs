@@ -1112,6 +1112,45 @@ fn t3_code_readings_come_first_and_the_claude_reader_fills_in_when_they_are_stal
     std::fs::write(claude.join(".claude.json"), cache.to_string()).unwrap();
     let (rows, _) = pools(&s);
     assert_eq!(rows[0], ("".to_string(), "claude s39% w45%".to_string()));
+
+    // A newer capture wins for its window; the usage cache keeps the one only it has.
+    let capture = json!({"harnesses": [{"harness": "claude", "windows": [
+        {"id": "five_hour", "kind": "session", "percent": 41, "resetsAt": later}],
+        "fetchedAt": (now + chrono::Duration::milliseconds(1)).to_rfc3339()}]});
+    std::fs::write(captures.join("claude.json"), capture.to_string()).unwrap();
+    let explain = |format: &str| {
+        let args = [
+            "route",
+            "pools",
+            "--explain",
+            "--config",
+            &cfg,
+            "--format",
+            format,
+        ];
+        s.cedr(&args).stdout
+    };
+    let e: Value = serde_json::from_slice(&explain("json")).unwrap();
+    assert_eq!(
+        e["sources"],
+        json!([{"source": "t3", "result": "read", "supplied": []},
+               {"source": "claude-statusline", "result": "read", "supplied": ["claude"]}])
+    );
+    let plan = &e["plans"][0];
+    assert_eq!(plan["source"], "claude-statusline");
+    let readers: Vec<_> = plan["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["window"].as_str().unwrap(), w["reader"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        readers,
+        [("five_hour", "statusline"), ("seven_day", "usage-cache")]
+    );
+    let text = String::from_utf8(explain("text")).unwrap();
+    assert!(text.contains("  from claude-statusline, read "), "{text}");
+    assert!(!text.contains(s.dir.path().to_str().unwrap()), "{text}");
 }
 
 #[test]

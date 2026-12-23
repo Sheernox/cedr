@@ -523,6 +523,20 @@ impl ReaderKind {
 
 impl ReadingsSource {
     /// The built-in reader kind and the harness it reads, for the stale machine file check.
+    /// The source's `kind` as configured.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ReadingsSource::Http { .. } => "http",
+            ReadingsSource::File { .. } => "file",
+            ReadingsSource::Command { .. } => "command",
+            ReadingsSource::T3 => "t3",
+            ReadingsSource::Codex { .. } => "codex",
+            ReadingsSource::ClaudeStatusline { .. } => "claude-statusline",
+            ReadingsSource::Muse { .. } => "muse",
+            ReadingsSource::Grok { .. } => "grok",
+        }
+    }
+
     pub fn built_in(&self) -> Option<(ReaderKind, &str)> {
         match self {
             ReadingsSource::Codex { harness, .. } => Some((ReaderKind::Codex, harness)),
