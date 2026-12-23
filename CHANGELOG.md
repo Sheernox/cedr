@@ -6,9 +6,15 @@ Every release of the `cedr` CLI, newest first. The GitHub release notes for a ve
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.23.0.png" alt="cedr v0.23.0: live limits" width="770">
 
-**v0.23.0** · 11 changes from 1 contributor
+**v0.23.0** · 16 changes from 1 contributor
 
 ### Highlights
+**Guard now pins agent hooks.** A hook is a command an agent runs by itself, sometimes as soon as you open a repo. `cedr guard lock` records every hook a repo sets up for its agents, with the scripts each one names, and `cedr guard verify` fails when one is added, changed or removed. `cedr guard lint` reports hooks that download code and run it (CG011). See [docs/design.md](docs/design.md), Discovery.
+
+**`cedr route wait <route>` returns when a plan has room.** Use it to start queued work after a limit resets: `cedr route wait code.impl && cedr route pick code.impl`. `--check` says when that should be without waiting, and `--timeout` ends the wait. See [docs/route.md](docs/route.md), Waiting for a plan.
+
+**`cedr monitor limits --cached --compact` puts every plan on one line** for tmux, a prompt or a status line: `claude 5h 62% (1h42m) | codex week 84% (2d)`. It reads what is already on your machine, so it is quick and asks no agent. See [docs/monitor.md](docs/monitor.md).
+
 **`cedr monitor limits --watch` keeps your plan limits on screen.** It reads every plan again each minute, or every `--interval` seconds, and shows how fast each window is being used. Add `--notify` for a desktop notification when a window reaches 90% and again at 100%. Notifications work on Linux and macOS. See [docs/monitor.md](docs/monitor.md).
 
 **`cedr route pools --explain` says where each plan reading came from.** It names the source, its age, and why a window reads `unknown`: stale, without a percent, or past its reset. The output holds no URLs, commands or paths, so you can share it. See [docs/route.md](docs/route.md), Where a reading came from.
@@ -17,14 +23,20 @@ Every release of the `cedr` CLI, newest first. The GitHub release notes for a ve
 
 **`cedr doctor --product guard` checks one product at a time.** Without `--push`, these checks need no key and never contact the hosted app. Add `--push` to check what uploads need too. See [docs/doctor.md](docs/doctor.md), One product.
 
+### Upgrade steps
+- **Guard locks:** run `cedr guard lock` and commit `.cedr/` to pin your hooks. Until then, `cedr guard verify` shows a warning (CV007) in repos with hooks, and still passes.
+- **Guard lint in CI:** CG011 is an error, so a repo whose hook runs downloaded code now fails `cedr guard lint`. To accept one, allow the rule for that path in `.cedr/guard.toml`.
+
 ### Features
 - **Doctor:** the summary line names the failed checks, and JSON output lists them in `failed`.
 - **Council:** `cedr council stats` counts how many runs were planned, merged, reached quorum and passed, and how many are still waiting or in revision.
+- **Guard:** `cedr guard push` sends how many hooks each agent has per event, never their commands.
 - **Guard:** `cedr guard push --updates` sends how many changes of each kind an update makes. It sends counts only, never hosts, descriptions or schemas.
 - **MCP:** the `doctor` tool takes `products` and `push`, and `route_pools` takes `explain`.
 - **Prices:** the price table lists Claude Opus 5.6, Claude Sonnet 5.6 and Gemini Helium.
 
 ### Fixes
+- **Old plan readings:** `cedr monitor limits` shows how old each reading is and marks it `stale`, or `reset` once its window has started over. Previously an old reading still got a projection, as if it were current.
 - **opencode usage:** Monitor picks up new opencode usage as soon as it is written. Previously it could miss messages until opencode merged its write-ahead log into the database. A relative `OPENCODE_DB` now resolves inside opencode's data directory.
 
 <details>
@@ -42,6 +54,11 @@ Every release of the `cedr` CLI, newest first. The GitHub release notes for a ve
 * feat(monitor): watch plan limits live and notify near the limit
 * fix: count only council runs and notice every plan reset
 * chore(release): live limits, reading explanations and a commit hook in cedr 0.23.0
+* fix(monitor): say when a plan reading is stale or past its reset
+* feat(monitor): show every plan on one line for prompts and status bars
+* feat(route): wait until a plan has room for the work
+* feat(guard): pin agent hooks and flag ones that run downloaded code
+* docs(changelog): add hook pins, route wait and the one-line limits to 0.23.0
 
 **Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.22.1...v0.23.0
 </details>
