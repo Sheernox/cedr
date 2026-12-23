@@ -235,6 +235,10 @@ pub fn report(db: &Store) -> Result<Value> {
     Ok(json!(rows))
 }
 
+fn resets_at(v: &Value) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(v["resetsAt"].as_str()?).ok()
+}
+
 /// A window's recent readings, newest first.
 fn history(db: &Store, row: &Value) -> Result<Vec<Value>> {
     let mut q = db.db.prepare_cached(
@@ -250,7 +254,8 @@ fn history(db: &Store, row: &Value) -> Result<Vec<Value>> {
 
 /// Percentage points an hour, measured between the readings of the hour up to the newest one. None
 /// when they span under five minutes: a rate from two close readings says nothing. The walk back
-/// stops where use was higher, since the window reset in between.
+/// stops where the window reset in between: use was higher, or the older reading's reset time has
+/// passed. Reset times are not compared with each other, since some vendors' move by seconds.
 fn burn(newest_first: &[Value]) -> Option<f64> {
     let point = |v: &Value| {
         let at = chrono::DateTime::parse_from_rfc3339(v["at"].as_str()?).ok()?;
@@ -258,8 +263,12 @@ fn burn(newest_first: &[Value]) -> Option<f64> {
     };
     let newest = point(newest_first.first()?)?;
     let mut oldest = newest;
-    for (at, percent) in newest_first.iter().skip(1).map_while(point) {
-        if newest.0 - at > 3600 || percent > oldest.1 {
+    for v in &newest_first[1..] {
+        let Some((at, percent)) = point(v) else {
+            break;
+        };
+        let reset = resets_at(v).is_some_and(|t| t.timestamp() <= newest.0);
+        if newest.0 - at > 3600 || percent > oldest.1 || reset {
             break;
         }
         oldest = (at, percent);
@@ -271,7 +280,14 @@ fn burn(newest_first: &[Value]) -> Option<f64> {
 /// Decides when `cedr monitor limits --watch --notify` speaks: once as a window reaches 90%, once
 /// at its limit, and again only after it reset.
 #[derive(Default)]
-pub struct Alerts(std::collections::HashMap<(String, String), u8>);
+pub struct Alerts(std::collections::HashMap<(String, String), Told>);
+
+/// The level last seen for a window, and when that cycle ends.
+#[derive(Default)]
+struct Told {
+    level: u8,
+    resets: Option<i64>,
+}
 
 /// One notification's text.
 #[derive(Debug, PartialEq, Eq)]
@@ -291,9 +307,7 @@ impl Alerts {
             ) else {
                 continue;
             };
-            let reset = r["resetsAt"]
-                .as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+            let reset = resets_at(r);
             let level = match percent {
                 // The reading is from before the reset.
                 _ if reset.is_some_and(|t| t.timestamp() <= now) => 0,
@@ -305,7 +319,11 @@ impl Alerts {
                 .0
                 .entry((harness.to_owned(), window.to_owned()))
                 .or_default();
-            if level > *told {
+            // The cycle it spoke about is over, even if no low reading was seen in between.
+            if told.resets.is_some_and(|t| t <= now) {
+                told.level = 0;
+            }
+            if level > told.level {
                 // Window ids can come from a feed.
                 let plain = |s: &str| {
                     s.chars()
@@ -331,7 +349,10 @@ impl Alerts {
                     },
                 });
             }
-            *told = level;
+            *told = Told {
+                level,
+                resets: reset.map(|t| t.timestamp()),
+            };
         }
         out
     }
@@ -357,6 +378,10 @@ mod tests {
         assert_eq!(burn(&rows(&[(4, 9.0), (0, 1.0)])), None);
         assert_eq!(burn(&rows(&[(4, 9.0)])), None);
         assert_eq!(burn(&[]), None);
+        // The new cycle already passed the old one's 10%.
+        let mut reset = rows(&[(40, 20.0), (30, 18.0), (10, 10.0)]);
+        reset[2]["resetsAt"] = json!(crate::report::stamp(1_800_000_000 + 20 * 60));
+        assert_eq!(burn(&reset), Some(12.0));
     }
     #[test]
     fn alerts_fire_once_per_level_and_again_after_a_reset() {
@@ -376,6 +401,19 @@ mod tests {
         // The same reading after its reset says nothing about the new window.
         assert!(titles(100.0, 1000).is_empty());
         assert_eq!(titles(95.0, 3000), ["codex is at 95%"]);
+    }
+    #[test]
+    fn alerts_fire_again_when_the_next_cycle_is_already_high() {
+        let mut alerts = Alerts::default();
+        let mut count = |reset: i64, now: i64| {
+            let rows = json!([{"harness": "codex", "window": "primary", "percent": 95,
+                "resetsAt": crate::report::stamp(reset)}]);
+            alerts.due(&rows, now).len()
+        };
+        assert_eq!(count(2000, 1000), 1);
+        // The same cycle, whose reset time a vendor reports a second later.
+        assert_eq!(count(2001, 1100), 0);
+        assert_eq!(count(5000, 2100), 1);
     }
     #[test]
     fn boundaries() {

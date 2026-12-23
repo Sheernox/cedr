@@ -461,7 +461,7 @@ Append-only JSON lines in `$XDG_STATE_HOME/cedr/route-history.jsonl` (default `~
 {"type": "council", "id": "c-...", "at": "...", "route": "review.council", "run": "r-...", "round": 1, "rounds": 1, "gate": "block", "next": "revise", "quorum": 2, "block": "P1", "reviewers": ["codex/gpt-6.1-sol", "claude/claude-opus-5-5"], "groups": {"P0": 0, "P1": 1, "P2": 0, "P3": 2}, "findings": {"codex/gpt-6.1-sol": 2, "claude/claude-opus-5-5": 1}}
 ```
 
-- `preview`, `run`, `judges` and `escalates` are written only when set.
+- `preview`, `run`, `judges` and `escalates` are written only when set. `council` is written, as `true`, only on the member picks of a council.
 - A run ties picks that belong together: `r-` and 12 lowercase hex characters. Each pick on a cascade route starts a run; its judge and escalation picks carry the draft's run plus `judges` or `escalates` with the draft's id. Every member pick of one `cedr council plan` shares a new run.
 - A `council` record is written by `cedr council merge` (council.md, Record): `id` is `c-` and 12 lowercase hex characters, `run` the plan's run or null, `route` the council route or null, `groups` the merged groups per severity, `findings` the findings each reviewer reported (zero included). It holds counts only, never files, lines or claims.
 - `verdict` is `accepted`, `reworked`, `redone`, `rejected` or `refused`. `refused` means a vendor's safeguards declined the work or answered through another model; it counts like `rejected` for the accepted percent (a verdict recorded, not accepted).

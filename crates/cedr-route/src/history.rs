@@ -69,6 +69,9 @@ enum Record {
         escalates: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spare_for: Option<String>,
+        /// A council member's pick, which tells its run from a cascade's.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        council: bool,
     },
     Council {
         id: String,
@@ -167,6 +170,7 @@ pub fn record_pick(path: &Path, pick: &Pick, size: Size, now: DateTime<Utc>) -> 
             judges: pick.judges.clone(),
             escalates: pick.escalates.clone(),
             spare_for: d.spare_for.clone(),
+            council: pick.council,
         })
         .collect();
     if records.is_empty() {
@@ -804,12 +808,16 @@ pub struct CouncilRuns {
 struct Run<'a> {
     route: Option<&'a str>,
     started: &'a str,
+    /// Its picks are marked as a council's.
+    council: bool,
+    picks: usize,
     quorum: bool,
     last: Option<(&'a str, Gate, Next)>,
 }
 
-/// Every council run by its id, from its plan's picks and its merges. A cascade's judge or
-/// escalation pick carries its draft's run, but is not a plan.
+/// Every council run by its id, from its plan's picks and its merges. A cascade's picks share a run
+/// too, but are not a plan. Plans recorded before picks were marked `council` are told from a
+/// cascade by a merge or a second member, since a cascade starts from one draft.
 fn council_runs(records: &[Record]) -> HashMap<&str, Run<'_>> {
     let mut runs: HashMap<&str, Run<'_>> = HashMap::new();
     for r in records {
@@ -833,11 +841,17 @@ fn council_runs(records: &[Record]) -> HashMap<&str, Run<'_>> {
         let entry = runs.entry(run).or_insert(Run {
             route,
             started: at,
+            council: false,
+            picks: 0,
             quorum: false,
             last: None,
         });
         if at.as_str() < entry.started {
             entry.started = at;
+        }
+        if let Record::Pick { council, .. } = r {
+            entry.council |= *council;
+            entry.picks += 1;
         }
         if let Record::Council {
             gate,
@@ -853,6 +867,7 @@ fn council_runs(records: &[Record]) -> HashMap<&str, Run<'_>> {
             }
         }
     }
+    runs.retain(|_, run| run.council || run.last.is_some() || run.picks > 1);
     runs
 }
 
@@ -1093,18 +1108,23 @@ mod tests {
         use crate::council::{self, Report, Settings};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history");
-        let plan = |run: &str, judges: Option<&str>, at| {
-            let mut p = pick(&[run], "codex/sol");
+        let record = |run: &str, ids: &[&str], council, judges: Option<&str>, at| {
+            let mut p = pick(ids, "codex/sol");
             p.run = Some(run.into());
+            p.council = council;
             p.judges = judges.map(Into::into);
             record_pick(&path, &p, Size::Small, at).unwrap();
         };
         let day = chrono::Duration::days(1);
-        plan("r-old", None, now() - day);
-        for run in ["r-waiting", "r-revising", "r-short"] {
-            plan(run, None, now());
+        // Plans from before picks were marked: one has a merge, the other two members.
+        record("r-old", &["p-o"], false, None, now() - day);
+        record("r-waiting", &["p-w1", "p-w2"], false, None, now());
+        for run in ["r-revising", "r-short"] {
+            record(run, &[run], true, None, now());
         }
-        plan("r-cascade", Some("p-draft"), now());
+        // A cascade's draft and its judge share a run that no council planned.
+        record("r-cascade", &["p-draft"], false, None, now());
+        record("r-cascade", &["p-judge"], false, Some("p-draft"), now());
         let merge = |run: Option<&str>, members: usize, blocks: bool| {
             let reports: Vec<_> = (0..members)
                 .map(|m| {
