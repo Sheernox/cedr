@@ -151,6 +151,23 @@ It refuses to run when `.cedr/sync.toml` exists. It writes sources only; run `ce
 
 Guard pin warnings describe the current native configuration. They also appear in the findings returned by `sync_check` over MCP.
 
+## Pre-commit
+
+`cedr sync install-hook [PATH] [--remove]` writes the repository's git `pre-commit` hook, so a commit with drifted files stops before the push. The hook runs `cedr sync check` when `.cedr/sync.toml` exists and `cedr guard verify` when `.cedr/guard.lock` exists, on the working tree at the repository root, offline. A finding stops the commit; `git commit --no-verify` skips the hook. When `cedr` is not on the hook's `PATH`, it says so and lets the commit through.
+
+The hook goes where git looks for it, so every worktree of the repository shares it. cedr rewrites and removes only the hook it wrote, which a marker line names; running the command again says whether it is installed. With another `pre-commit` hook, or with `core.hooksPath` set (another tool then manages the hooks), it changes nothing, prints the commands to add and exits 1. `--remove` deletes cedr's hook and keeps any other (exit 1). Outside a git repository it exits 2.
+
+For the [pre-commit](https://pre-commit.com) framework, the repository publishes the hooks `cedr-sync-check` and `cedr-guard-verify`. They run the installed `cedr`; replace `vX.Y.Z` with the [latest release](https://github.com/Sheernox/cedr/releases/latest):
+
+```yaml
+repos:
+  - repo: https://github.com/Sheernox/cedr
+    rev: vX.Y.Z
+    hooks:
+      - id: cedr-sync-check
+      - id: cedr-guard-verify
+```
+
 ## Organization rules
 
 Organizations on a plan with org rules (Team and Business) set them in the app. `cedr sync pull [PATH] [--org ID]` fetches them with `GET /sync/rules?org=<id>` and writes `.cedr/org-rules.json`; the next `cedr sync` applies them. Vendoring keeps compiles offline and deterministic, and makes the repo's history show which rule set it ran and when.

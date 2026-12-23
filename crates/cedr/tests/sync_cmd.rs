@@ -1143,3 +1143,59 @@ fn sync_preserves_modes_and_new_files_follow_the_child_umask() {
         );
     }
 }
+#[cfg(unix)]
+#[test]
+fn install_hook_stops_drifted_commits_and_keeps_other_hooks() {
+    let d = fixture();
+    let root = d.path();
+    let bin = Path::new(env!("CARGO_BIN_EXE_cedr")).parent().unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .env("PATH", &path)
+            .env("HOME", root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap()
+    };
+    let hook = |args: &[&str]| {
+        binary()
+            .args(["sync", "install-hook"])
+            .args(args)
+            .arg(root)
+            .env("HOME", root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap()
+    };
+    assert_eq!(hook(&[]).status.code(), Some(2), "not a git repository");
+    assert!(git(&["init", "-q"]).status.success());
+    assert!(run(root, &["sync"]).status.success());
+    assert!(hook(&[]).status.success());
+    assert!(String::from_utf8_lossy(&hook(&[]).stdout).starts_with("already installed"));
+
+    git(&["add", "-A"]);
+    let commit = git(&["commit", "-qm", "clean"]);
+    assert!(commit.status.success(), "{commit:?}");
+    fs::write(root.join("AGENTS.md"), "edited by hand\n").unwrap();
+    assert!(!git(&["commit", "-qam", "drifted"]).status.success());
+    assert!(hook(&["--remove"]).status.success());
+    assert!(git(&["commit", "-qam", "drifted"]).status.success());
+
+    let file = root.join(".git/hooks/pre-commit");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "#!/bin/sh\nmake lint\n").unwrap();
+    for args in [&[][..], &["--remove"]] {
+        assert_eq!(hook(args).status.code(), Some(1));
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "#!/bin/sh\nmake lint\n");
+    fs::remove_file(&file).unwrap();
+    git(&["config", "core.hooksPath", ".husky"]);
+    assert_eq!(hook(&[]).status.code(), Some(1));
+    assert!(!root.join(".husky").exists());
+}

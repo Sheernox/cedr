@@ -1,0 +1,15 @@
+# Hooks for the pre-commit framework (docs/sync.md, Pre-commit). They run the `cedr` on PATH.
+- id: cedr-sync-check
+  name: cedr sync check
+  description: Fail when generated agent files drifted from .cedr/ or an organization rule is broken
+  entry: cedr sync check
+  language: system
+  pass_filenames: false
+  always_run: true
+- id: cedr-guard-verify
+  name: cedr guard verify
+  description: Fail when a skill or MCP server no longer matches .cedr/guard.lock
+  entry: cedr guard verify
+  language: system
+  pass_filenames: false
+  always_run: true

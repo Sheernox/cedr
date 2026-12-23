@@ -18,6 +18,7 @@ mod route_init;
 mod settings;
 mod status;
 mod sync;
+mod sync_hook;
 mod telemetry;
 mod update;
 

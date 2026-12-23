@@ -37,6 +37,8 @@ enum Command {
         #[arg(long,value_enum,default_value_t=FindingFormat::Text)]
         format: FindingFormat,
     },
+    /// Add a git pre-commit hook that runs sync check and guard verify
+    InstallHook(crate::sync_hook::Args),
     /// Vendor organization rules from the app
     Pull(Online),
     /// Report configuration state to the app
@@ -71,6 +73,7 @@ pub fn run(args: Args) -> Result<ExitCode, String> {
             crate::print_report(&cedr_sync::with_guard_warnings(&path, r), format);
             return Ok(crate::exit(failed));
         }
+        Some(Command::InstallHook(a)) => return crate::sync_hook::run(&a),
         Some(Command::Pull(a)) => pull(a)?,
         Some(Command::Push(a)) => push(a)?,
         None => {

@@ -200,6 +200,7 @@ Run `cedr council skill` for the review procedure. Councils support spare member
 | `cedr sync init` | Import a repo's existing agent files into `.cedr/` |
 | `cedr sync` | Write each agent's native files; `--dry-run` prints the diffs instead |
 | `cedr sync check` | Fail when generated files drifted or an organization rule is broken (offline) |
+| `cedr sync install-hook` | Run `sync check` and `guard verify` before every commit; `--remove` takes the hook out |
 | `cedr sync pull --org <id>` | Vendor your organization rules into the repo |
 | `cedr sync push --org <id>` | Report drift to the app, without file contents or environment values |
 
