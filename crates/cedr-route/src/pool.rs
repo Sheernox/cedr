@@ -331,6 +331,40 @@ pub fn pool_with(
     }
 }
 
+/// When every window that refuses work of `size` on `model` has reset. None when that cannot be
+/// told: a stale or missing reading, or a full window without a reset time.
+pub fn frees_at(
+    harness: &str,
+    model: &str,
+    readings: &Readings,
+    config: &Config,
+    now: DateTime<Utc>,
+    t: &Limits,
+    size: crate::pick::Size,
+) -> Option<DateTime<Utc>> {
+    let entry = readings.entries.get(harness)?;
+    if entry.error || is_stale(entry.fetched_at?, now, t) {
+        return None;
+    }
+    let families = model_windows(harness, readings, config);
+    let mut last = None;
+    for w in &entry.windows {
+        if families
+            .iter()
+            .any(|(id, f)| *id == w.id && !applies(model, f))
+        {
+            continue;
+        }
+        let stale = w.fetched_at.is_some_and(|at| is_stale(at, now, t));
+        match window_state(w, stale, now, t).0 {
+            state if t.takes(state, size) => {}
+            State::Unknown => return None,
+            _ => last = last.max(Some(w.resets_at?)),
+        }
+    }
+    last
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

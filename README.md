@@ -158,6 +158,7 @@ $ cedr route verdict p-979e77351990 accepted
 | --- | --- |
 | `cedr route init` | Generate a starter routes file for the agents on this machine |
 | `cedr route pick <route>` | Choose the agent, model and effort for a kind of work |
+| `cedr route wait <route>` | Return once a plan has room for the work; `--check` only says when that should be |
 | `cedr route pools` | Show how much room each plan has left, and which ones cedr will use |
 | `cedr route list` | List your routes and the models each one tries |
 | `cedr route verdict <pick> <verdict>` | Record whether the work was accepted, reworked, redone or rejected |

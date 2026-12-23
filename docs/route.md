@@ -330,6 +330,20 @@ A family's newest offered version is in preview when `[evaluation] models` is no
 5. No delegate: on a route whose `requires` the orchestrator lacks, the stop in Grants; otherwise reason `no eligible delegate: <skipped>`, `no candidate for <size> work` when nothing was skipped and `sizes` emptied a tier, or `orchestrator-only route`.
 6. A delegate whose model resolved to a preview version has ` (preview)` appended to its reason and `"preview": true`; every other delegate has `"preview": false`. A delegate whose effort was lowered to one its model offers has ` (<effort asked> not offered)` appended after that (see Model options).
 
+## Waiting for a plan
+
+`cedr route wait <route>` returns when a pick for that route and size would delegate: at once when a plan has room now, otherwise it reads the plans again every `--interval` seconds (default 60, from 10, or from 1 when `--readings` names a file, to 3600) until one does. A council route waits for its quorum. It never picks, so it records nothing and `--avoid` starts no rest; run `cedr route pick` when it returns:
+
+```sh
+cedr route wait code.impl --timeout 6h && cedr route pick code.impl --format t3
+```
+
+While it waits, stderr names the plans that could take the work, why each cannot now, and when one should have room: the latest reset among the windows that refuse the work, or the end of a rest. That time is an estimate, and no time is given when no current reading has one. `--timeout` (such as `30m` or `2h`) ends the wait, and `--check` answers without waiting. Only the first reading can fail the command; a later failure is a warning. It ends at once when waiting cannot help, because every plan is paused, avoided, ungranted, excluded or absent, or the route is off or keeps its work.
+
+Stdout has one line, `ready: <route> -> <target>`, or why there is no room. `--format json` prints `{"route", "ready", "targets", "waiting": [{"target", "state", "until"}], "next", "reason", "stop"}`, with null times when unknown and `reason` set only when waiting cannot help. Exit codes: 0 room, 1 no room, 2 usage, config or I/O error, 4 stop (see Grants).
+
+It is not an MCP tool, since a tool call should return at once; an agent runs the command in the background, or reads the resets with `monitor_limits`.
+
 ## Accounts
 
 Several plans of one vendor are separate harnesses, and a tier already balances them by plan use. `account` groups them, and a group's strategy decides which one a pick takes, before the tier is ranked across groups. Cedr only chooses: it holds no credentials, and each official client runs the work on its own account.
@@ -411,6 +425,7 @@ All take `--config PATH`; picks also take `--readings`, `--models`, `--no-record
 |---|---|
 | `cedr route init` | Generate a starter routes file for the agents on this machine |
 | `cedr route pick <route> [--size small\|medium\|large] [--avoid H]... [--session-key KEY] [--judges P \| --escalates P] [--format text\|json\|t3]` | Pick and record; `--judges`/`--escalates` link a cascade's judge or escalation to its draft pick `P`; `--session-key` keeps a session on its account (see Accounts) |
+| `cedr route wait <route> [--size S] [--avoid H]... [--check \| [--timeout T] [--interval SECONDS]] [--readings F] [--models F] [--format text\|json]` | Return once a pick would delegate, or with `--check` say when one should (see Waiting for a plan); records nothing |
 | `cedr route uncool <harness>` | End the rest a pick's `--avoid` started; prints `<harness>: rest ended` or `<harness>: not resting` (exit 2 for a harness the routes do not define) |
 | `cedr route manual <harness>/<model> [--effort E] [--format ...]` | Tag a named model and record |
 | `cedr route pools [--explain] [--format text\|json]` | Each harness's state, plus one row per model window family a route's target uses, by its name or any offered version it stands for (an evaluation may hold a pick to an older one). `--explain` shows where each reading came from instead (see Where a reading came from) |

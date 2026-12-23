@@ -316,7 +316,12 @@ impl Context<'_> {
     /// The model a route target resolves to for a pick of `size`, and whether it is a preview
     /// version: one `[evaluation] models` does not list, held back to the newest listed version
     /// except for small trial picks or when the harness offers no listed version.
-    fn resolve_for(&self, harness: &str, name: &str, size: Size) -> Option<(String, bool)> {
+    pub(crate) fn resolve_for(
+        &self,
+        harness: &str,
+        name: &str,
+        size: Size,
+    ) -> Option<(String, bool)> {
         let all = versions(harness, name, self.readings)?;
         let newest = all.first()?.clone();
         let mode = match &self.config.evaluation {

@@ -1680,3 +1680,73 @@ candidates = [{ target = "codex/sol" }, { target = "codex-b/sol" }]
     let p = pick(&[]);
     assert_eq!(p["skipped"], json!(["codex-b=cooling"]), "{p}");
 }
+
+#[test]
+fn wait_check_says_when_a_plan_should_have_room_and_records_nothing() {
+    let s = Scratch::new(99.0, 99.0);
+    let config = config().display().to_string();
+    let wait = |readings: &str, extra: &[&str]| {
+        let mut args = vec!["route", "wait", "review.code", "--config", &config];
+        args.extend(["--readings", readings]);
+        args.extend(extra);
+        s.cedr(&args)
+    };
+    let full = wait(&s.readings(), &["--check"]);
+    assert_eq!(full.status.code(), Some(1));
+    let out = stdout(&full);
+    assert!(out.starts_with("full: review.code: "), "{out}");
+    assert!(out.contains("codex/gpt-6.1-sol=out"), "{out}");
+    assert!(
+        out.contains("room expected ") && out.contains("(in 2h"),
+        "{out}"
+    );
+    let json: Value =
+        serde_json::from_slice(&wait(&s.readings(), &["--check", "--format", "json"]).stdout)
+            .unwrap();
+    assert_eq!(json["ready"], false);
+    assert_eq!(json["next"], json["waiting"][0]["until"]);
+    let room = Scratch::new(40.0, 20.0);
+    let ready = wait(&room.readings(), &["--timeout", "1h"]);
+    assert_eq!(ready.status.code(), Some(0));
+    assert_eq!(
+        stdout(&ready),
+        "ready: review.code -> claude/claude-sonnet-5-5\n"
+    );
+    for (readings, extra) in [("-", vec![]), (&*s.readings(), vec!["--timeout", "0"])] {
+        assert_eq!(wait(readings, &extra).status.code(), Some(2));
+    }
+    let own = s.cedr(&["route", "wait", "design", "--config", &config]);
+    assert_eq!(own.status.code(), Some(1));
+    assert!(stdout(&own).contains("orchestrator-only route"));
+    assert!(!s.dir.path().join("state/cedr/route-history.jsonl").exists());
+}
+
+#[test]
+fn wait_reads_the_plans_again_and_outlives_a_failed_read() {
+    let s = Scratch::new(99.0, 99.0);
+    let path = s.dir.path().join("readings.json");
+    let room = std::fs::read(Scratch::new(40.0, 20.0).dir.path().join("readings.json")).unwrap();
+    let mut child = s
+        .command(&["route", "wait", "review.code", "--interval", "1"])
+        .args(["--config", &config().display().to_string()])
+        .args(["--readings", &s.readings()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut until = |text: &str| {
+        errors
+            .by_ref()
+            .map(Result::unwrap)
+            .find(|line| line.contains(text))
+            .expect(text)
+    };
+    until("waiting for review.code: ");
+    std::fs::write(&path, "[]").unwrap();
+    until("still waiting");
+    std::fs::write(&path, room).unwrap();
+    let done = child.wait_with_output().unwrap();
+    assert!(done.status.success());
+    assert!(stdout(&done).starts_with("ready: review.code -> "));
+}

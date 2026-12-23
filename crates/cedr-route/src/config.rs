@@ -450,7 +450,7 @@ impl Span {
         }
     }
 
-    fn parse(text: &str) -> std::result::Result<Span, String> {
+    pub fn parse(text: &str) -> std::result::Result<Span, String> {
         let bad =
             || format!("{text:?} must be 0 or a whole number with m or h, like \"15m\" or \"2h\"");
         if text == "0" {

@@ -5,11 +5,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use cedr_route::config::Span;
 use cedr_route::edit::{self, Scope};
 use cedr_route::history::{self, Verdict};
 use cedr_route::pick::{self, Pick, Size};
 use cedr_route::readers;
 use cedr_route::readings::{MAX_BYTES, parse_doc, read_limited};
+use cedr_route::room::Room;
 use cedr_route::session::{Overrides, Session};
 use cedr_route::sync::Pulled;
 use cedr_route::{Error, Result};
@@ -57,6 +59,40 @@ pub struct ConfigArg {
 impl ConfigArg {
     pub fn path(&self) -> Option<&Path> {
         self.config.as_deref()
+    }
+}
+
+#[derive(Args)]
+pub struct WaitArgs {
+    route: String,
+    #[arg(long, value_enum, default_value_t = SizeArg::Medium)]
+    size: SizeArg,
+    /// Harness to leave out of the wait; repeatable. Unlike a pick's, it starts no rest
+    #[arg(long)]
+    avoid: Vec<String>,
+    /// Say whether there is room, and when there should be, without waiting
+    #[arg(long, conflicts_with_all = ["timeout", "interval"])]
+    check: bool,
+    /// Give up after this long, e.g. 30m or 2h (default: wait until there is room)
+    #[arg(long, value_name = "TIME", value_parser = wait_limit)]
+    timeout: Option<Span>,
+    /// Seconds between readings
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=3600))]
+    interval: u64,
+    #[arg(long, value_enum, default_value_t = ListFormat::Text)]
+    format: ListFormat,
+    /// Readings JSON replacing the configured sources, read again each time (`-` for stdin, with --check)
+    #[arg(long)]
+    readings: Option<PathBuf>,
+    /// {"<harness>": [model ids]} replacing the model lists (`-` for stdin, with --check)
+    #[arg(long)]
+    models: Option<PathBuf>,
+}
+
+fn wait_limit(text: &str) -> std::result::Result<Span, String> {
+    match Span::parse(text) {
+        Ok(span) if !span.is_off() => Ok(span),
+        _ => Err("must be a whole number with m or h, like 30m or 2h".into()),
     }
 }
 
@@ -117,6 +153,8 @@ pub enum RouteCommand {
         #[command(flatten)]
         sources: SourceArgs,
     },
+    /// Wait until a pick for the route would delegate, then exit 0
+    Wait(WaitArgs),
     /// End a harness's rest after `--avoid` early
     Uncool {
         /// A harness defined in the routes
@@ -408,6 +446,99 @@ pub(crate) fn open(
         eprintln!("cedr: {w}");
     }
     Ok(session)
+}
+
+/// `route wait`: reads the plans again until a pick would delegate. Only the first read can fail the
+/// command, so a passing problem does not end a wait of hours.
+fn wait(args: &WaitArgs, config: Option<&Path>) -> Result<ExitCode> {
+    let stdin = |p: &Option<PathBuf>| p.as_deref() == Some(Path::new("-"));
+    if !args.check && (stdin(&args.readings) || stdin(&args.models)) {
+        return Err(Error::Usage(
+            "stdin can be read only once; give a file, or add --check".into(),
+        ));
+    }
+    // A shorter one would ask every agent for its usage without pause; a file costs nothing.
+    if args.interval < 10 && args.readings.is_none() {
+        return Err(Error::Usage("--interval must be at least 10".into()));
+    }
+    let deadline = args.timeout.map(|t| Utc::now() + t.duration());
+    let mut session = open(config, args.readings.as_deref(), args.models.as_deref())?;
+    let mut told = None;
+    loop {
+        let room = session
+            .context()
+            .room(&args.route, args.size.into(), &args.avoid)?;
+        let left = deadline.map(|d| d - Utc::now());
+        let timed_out = left.is_some_and(|l| l <= chrono::Duration::zero());
+        if room.ready || room.reason.is_some() || args.check || timed_out {
+            return Ok(print_room(&room, args.format, timed_out && !args.check));
+        }
+        let status = waiting_for(&room, session.now);
+        let key: Vec<_> = room.waiting.iter().map(|w| (w.state, w.until)).collect();
+        if told.as_ref() != Some(&key) {
+            eprintln!("cedr: waiting for {}: {status}", room.route);
+            told = Some(key);
+        }
+        let pause = std::time::Duration::from_secs(args.interval);
+        std::thread::sleep(match left.and_then(|l| l.to_std().ok()) {
+            Some(left) => pause.min(left),
+            None => pause,
+        });
+        let overrides = || -> Result<Overrides> {
+            Ok(Overrides {
+                readings: args.readings.as_deref().map(read_json).transpose()?,
+                models: args.models.as_deref().map(read_json).transpose()?,
+            })
+        };
+        match overrides().and_then(|o| Session::open(config, &cwd()?, o)) {
+            Ok(read) => session = read,
+            Err(e) => {
+                eprintln!("cedr: plans not read again, still waiting: {e}");
+                // The previous readings age on, so an old one cannot pass for room.
+                session.now = Utc::now();
+            }
+        }
+    }
+}
+
+/// `codex/gpt-6.1-sol=out, claude/claude-opus-5-5=conserve; room expected 2026-11-06 14:30 (in 1h42m)`
+fn waiting_for(room: &Room, now: chrono::DateTime<Utc>) -> String {
+    let plans: Vec<String> = room
+        .waiting
+        .iter()
+        .map(|w| format!("{}={}", w.target, w.state))
+        .collect();
+    let next = match room.next {
+        Some(at) => format!(
+            "room expected {} (in {})",
+            at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"),
+            cedr_monitor::limits::duration((at - now).num_seconds())
+        ),
+        None => "no reading says when".to_string(),
+    };
+    format!("{}; {next}", plans.join(", "))
+}
+
+fn print_room(room: &Room, format: ListFormat, timed_out: bool) -> ExitCode {
+    if let ListFormat::Json = format {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(room).expect("room serializes")
+        );
+    } else if room.ready {
+        println!("ready: {} -> {}", room.route, room.targets.join(", "));
+    } else if let Some(reason) = &room.reason {
+        let word = if room.stop { "stop" } else { "no room" };
+        println!("{word}: {} ({reason}); waiting will not help", room.route);
+    } else {
+        let word = if timed_out { "timed out" } else { "full" };
+        println!("{word}: {}: {}", room.route, waiting_for(room, Utc::now()));
+    }
+    match (room.ready, room.stop) {
+        (true, _) => ExitCode::SUCCESS,
+        (false, true) => ExitCode::from(4),
+        (false, false) => ExitCode::from(1),
+    }
 }
 
 /// The T3 target object, spaced the way Python's `json.dumps` prints it so Python tooling sees identical text.
@@ -831,6 +962,7 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
             }
             Ok(print_pick(&p, format))
         }
+        RouteCommand::Wait(args) => wait(&args, config),
         RouteCommand::Uncool { harness } => {
             let was = uncool(config, &harness)?;
             println!(

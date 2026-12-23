@@ -15,6 +15,7 @@ pub mod pick;
 pub mod pool;
 pub mod readers;
 pub mod readings;
+pub mod room;
 pub mod session;
 pub mod starter;
 pub mod sync;
