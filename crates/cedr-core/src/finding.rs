@@ -42,12 +42,14 @@ pub enum Rule {
     Cg008,
     Cg009,
     Cg010,
+    Cg011,
     Cv001,
     Cv002,
     Cv003,
     Cv004,
     Cv005,
     Cv006,
+    Cv007,
 }
 
 impl Rule {
@@ -73,12 +75,14 @@ impl Rule {
             Rule::Cg008 => "CG008",
             Rule::Cg009 => "CG009",
             Rule::Cg010 => "CG010",
+            Rule::Cg011 => "CG011",
             Rule::Cv001 => "CV001",
             Rule::Cv002 => "CV002",
             Rule::Cv003 => "CV003",
             Rule::Cv004 => "CV004",
             Rule::Cv005 => "CV005",
             Rule::Cv006 => "CV006",
+            Rule::Cv007 => "CV007",
         }
     }
 
@@ -105,18 +109,20 @@ impl Rule {
             Rule::Cg008 => "Remote MCP server over plain http",
             Rule::Cg009 => "Suspicious pattern matched in a skill",
             Rule::Cg010 => "Skill directory links outside the repo root",
+            Rule::Cg011 => "Hook downloads code and runs it",
             Rule::Cv001 => "Pinned content changed",
-            Rule::Cv002 => "Skill or MCP server added since the pin",
-            Rule::Cv003 => "Skill or MCP server removed since the pin",
+            Rule::Cv002 => "Skill, hook or MCP server added since the pin",
+            Rule::Cv003 => "Skill, hook or MCP server removed since the pin",
             Rule::Cv004 => "MCP server source changed since the pin",
-            Rule::Cv005 => "MCP server launch changed since the pin",
+            Rule::Cv005 => "MCP server launch or hook changed since the pin",
             Rule::Cv006 => "Legacy untyped skill pin",
+            Rule::Cv007 => "Hooks not covered by the lock",
         }
     }
 }
 
 /// Lint rules, in order; `.cedr/guard.toml` may name only these.
-pub const LINT_RULES: [Rule; 10] = [
+pub const LINT_RULES: [Rule; 11] = [
     Rule::Cg001,
     Rule::Cg002,
     Rule::Cg003,
@@ -127,10 +133,11 @@ pub const LINT_RULES: [Rule; 10] = [
     Rule::Cg008,
     Rule::Cg009,
     Rule::Cg010,
+    Rule::Cg011,
 ];
 
 impl Rule {
-    /// The lint rule with this id (`CG001`-`CG010`); verify checks are never named in config.
+    /// The lint rule with this id (`CG001`-`CG011`); verify checks are never named in config.
     pub fn lint(id: &str) -> Option<Rule> {
         LINT_RULES.into_iter().find(|r| r.as_str() == id)
     }

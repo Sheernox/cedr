@@ -1,4 +1,4 @@
-//! `cedr guard lint`: rules CG001-CG010 from the design contract, less what `.cedr/guard.toml` suppresses.
+//! `cedr guard lint`: rules CG001-CG011 from the design contract, less what `.cedr/guard.toml` suppresses.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -39,6 +39,7 @@ pub fn lint_workspace(ws: &Workspace) -> Result<Report> {
     }
     findings.extend(server_findings(ws));
     findings.extend(broad_permissions(root)?);
+    findings.extend(crate::hooks::lint(root)?);
     findings.extend(ws.skipped.iter().map(|path| {
         Finding::new(
             Rule::Cg010,

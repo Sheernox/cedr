@@ -428,7 +428,7 @@ impl RouteServer {
         })
         .await
     }
-    #[tool(description = "Lint repo instructions, skills and MCP configuration offline")]
+    #[tool(description = "Lint repo instructions, skills, hooks and MCP configuration offline")]
     async fn guard_lint(&self, Parameters(a): Parameters<GuardLintArgs>) -> CallToolResult {
         guard_check(move || {
             let ws = discovery::discover(&a.path.unwrap_or_else(|| PathBuf::from(".")))?;
@@ -439,7 +439,7 @@ impl RouteServer {
         .await
     }
 
-    #[tool(description = "Compare repo skills and MCP settings with the Guard lock offline")]
+    #[tool(description = "Compare repo skills, hooks and MCP settings with the Guard lock offline")]
     async fn guard_verify(&self, Parameters(a): Parameters<GuardVerifyArgs>) -> CallToolResult {
         guard_check(move || {
             let verification = verify::verify_with(

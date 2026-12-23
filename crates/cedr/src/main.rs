@@ -1,5 +1,5 @@
 //! `cedr`: sync agent configuration, diagnose setup, monitor local usage, route work to AI coding agents (`cedr route`, `cedr mcp`), and lint, lock and
-//! verify the skills and MCP servers they load. Exit codes: 0 clean (or delegate), 1 findings,
+//! verify the skills, hooks and MCP servers they load. Exit codes: 0 clean (or delegate), 1 findings,
 //! changes (or keep the work), 2 usage or I/O failure.
 
 mod bench;
@@ -43,7 +43,7 @@ Examples:
   cedr council run review.council        start reviewers and merge their reports
   cedr council plan review.council       name the reviewers, one per vendor
   cedr council merge a=a.md b=b.md       merge their reports into one gate
-  cedr guard lint && cedr guard lock     pin the skills and MCP servers a repo loads
+  cedr guard lint && cedr guard lock     pin what a repo loads into your agents
   cedr guard verify                      fail when the setup no longer matches the lock
   cedr guard outdated --fail-on high     inspect newer npm server surfaces
   cedr guard push --updates              report pins, findings and available updates
@@ -147,7 +147,7 @@ enum Command {
         #[command(subcommand)]
         command: council::CouncilCommand,
     },
-    /// Lint, pin and verify the skills and MCP servers your agents load
+    /// Lint, pin and verify the skills, hooks and MCP servers your agents load
     Guard {
         #[command(subcommand)]
         command: GuardCommand,
@@ -196,7 +196,7 @@ enum GuardCommand {
         #[arg(long)]
         strict: bool,
     },
-    /// Pin every skill and MCP server in .cedr/guard.lock and snapshot server surfaces
+    /// Pin every skill, hook and MCP server in .cedr/guard.lock and snapshot server surfaces
     Lock {
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -397,9 +397,10 @@ fn run(command: GuardCommand) -> cedr_core::Result<ExitCode> {
             // An empty text report would print nothing; say what was checked instead.
             if report.is_empty() && matches!(format, FindingFormat::Text) {
                 println!(
-                    "cedr: no findings in {} instruction files, {} skills and {} MCP servers",
+                    "cedr: no findings in {} instruction files, {} skills, {} hooks and {} MCP servers",
                     ws.instructions.len(),
                     ws.skills.len(),
+                    cedr_core::hooks::discover(&path)?.len(),
                     ws.servers.len()
                 );
             }
@@ -439,9 +440,10 @@ fn run(command: GuardCommand) -> cedr_core::Result<ExitCode> {
             telemetry::count("guard_skills", outcome.lock.skill.len());
             telemetry::count("guard_servers", outcome.lock.mcp.len());
             println!(
-                "wrote {}: {} skills, {} MCP servers",
+                "wrote {}: {} skills, {} hooks, {} MCP servers",
                 path.join(lock::LOCK_FILE).display(),
                 outcome.lock.skill.len(),
+                outcome.lock.hook.len(),
                 outcome.lock.mcp.len()
             );
             Ok(ExitCode::SUCCESS)

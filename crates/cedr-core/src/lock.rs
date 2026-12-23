@@ -1,4 +1,4 @@
-//! `.cedr/guard.lock`: every skill and MCP server with its pin, plus the surface
+//! `.cedr/guard.lock`: every skill, hook and MCP server with its pin, plus the surface
 //! snapshots in `.cedr/surfaces/` next to it. A lock at the legacy root path
 //! `cedr.lock` is still read, and moved by the next `cedr guard lock`.
 
@@ -23,8 +23,13 @@ pub const SURFACE_DIR: &str = ".cedr/surfaces";
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Lock {
     pub version: u32,
+    /// False in a lock older than hook pins, where an unlisted hook is not a new one.
+    #[serde(default)]
+    pub hooks_pinned: bool,
     #[serde(default)]
     pub skill: Vec<SkillEntry>,
+    #[serde(default)]
+    pub hook: Vec<HookEntry>,
     #[serde(default)]
     pub mcp: Vec<McpEntry>,
 }
@@ -38,6 +43,16 @@ pub struct SkillEntry {
     pub typed: bool,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+pub struct HookEntry {
+    pub client: Client,
+    pub path: String,
+    pub event: String,
+    pub matcher: Option<String>,
+    pub content: String,
+    pub scripts: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -89,15 +104,23 @@ impl Lock {
         Ok(lock)
     }
 
-    /// Deterministic TOML: skills by name then path, servers by client then
-    /// name, fixed key order, trailing newline.
+    /// Deterministic TOML: skills by name then path, hooks by client, file, event, matcher and
+    /// digest, servers by client then name, fixed key order, trailing newline.
     pub fn to_toml(&self) -> String {
         let mut skills = self.skill.clone();
         skills.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
         let mut servers = self.mcp.clone();
         servers.sort_by(|a, b| (a.client, &a.name).cmp(&(b.client, &b.name)));
 
+        let mut hooks = self.hook.clone();
+        hooks.sort();
+
         let mut out = format!("version = {}\n", self.version);
+        kv(
+            &mut out,
+            "hooks_pinned",
+            if self.hooks_pinned { "true" } else { "false" },
+        );
         for s in &skills {
             out.push_str("\n[[skill]]\n");
             kv(&mut out, "name", &quote(&s.name));
@@ -107,6 +130,19 @@ impl Lock {
                 kv(&mut out, "typed", "true");
             }
             kv(&mut out, "allowed_tools", &array(&s.allowed_tools));
+        }
+        for h in &hooks {
+            out.push_str("\n[[hook]]\n");
+            kv(&mut out, "client", &quote(h.client.as_str()));
+            kv(&mut out, "path", &quote(&h.path));
+            kv(&mut out, "event", &quote(&h.event));
+            if let Some(matcher) = &h.matcher {
+                kv(&mut out, "matcher", &quote(matcher));
+            }
+            kv(&mut out, "content", &quote(&h.content));
+            if let Some(scripts) = &h.scripts {
+                kv(&mut out, "scripts", &quote(scripts));
+            }
         }
         for m in &servers {
             out.push_str("\n[[mcp]]\n");
@@ -198,6 +234,18 @@ pub fn lock(root: &Path, options: LockOptions) -> Result<LockOutcome> {
         });
     }
 
+    let hooks = crate::hooks::discover(root)?
+        .into_iter()
+        .map(|h| HookEntry {
+            client: h.client,
+            path: h.path,
+            event: h.event,
+            matcher: h.matcher,
+            content: h.content,
+            scripts: h.scripts,
+        })
+        .collect();
+
     let registry = if options.offline {
         None
     } else {
@@ -238,7 +286,9 @@ pub fn lock(root: &Path, options: LockOptions) -> Result<LockOutcome> {
 
     let lock = Lock {
         version: 1,
+        hooks_pinned: true,
         skill: skills,
+        hook: hooks,
         mcp: servers,
     };
     write_surfaces(root, &surfaces)?;
@@ -497,6 +547,8 @@ mod tests {
         };
         let lock = Lock {
             version: 1,
+            hooks_pinned: true,
+            hook: vec![],
             skill: vec![SkillEntry {
                 name: "q\"uote".into(),
                 path: ".agents/skills/q".into(),

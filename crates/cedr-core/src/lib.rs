@@ -10,6 +10,7 @@ pub mod discovery;
 pub mod error;
 pub mod finding;
 mod hidden;
+pub mod hooks;
 mod introspect;
 pub mod lint;
 pub mod lock;

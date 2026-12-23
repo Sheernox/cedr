@@ -73,6 +73,7 @@ pub fn run(args: &PushArgs) -> Result<ExitCode, String> {
             "tools": clip_all(&m.tools, MAX_SERVER_LIST, MAX_NAME),
             "egress": clip_all(&m.egress, MAX_SERVER_LIST, MAX_NAME),
         })).collect::<Vec<_>>(),
+        "hooks": hook_counts(&lock.hook),
         "lint": findings(&lint.findings),
         "verify": findings(&verification.report.findings),
     });
@@ -113,6 +114,21 @@ pub fn run(args: &PushArgs) -> Result<ExitCode, String> {
         verification.report.findings.len()
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// How many hooks each agent runs on each event: enough to compare repos, with no command text.
+fn hook_counts(hooks: &[lock::HookEntry]) -> Vec<Value> {
+    let mut counts = BTreeMap::new();
+    for h in hooks {
+        *counts
+            .entry((h.client.as_str(), clip(&h.event, MAX_NAME)))
+            .or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .take(MAX_ENTRIES)
+        .map(|((client, event), count)| json!({"client": client, "event": event, "count": count}))
+        .collect()
 }
 
 /// The app stores change counts, keeping package text and descriptions out of update records.
@@ -301,7 +317,9 @@ mod tests {
     fn warns_about_each_list_cut_to_the_limits() {
         let lock = lock::Lock {
             version: 1,
+            hooks_pinned: true,
             skill: Vec::new(),
+            hook: Vec::new(),
             mcp: Vec::new(),
         };
         assert!(truncated(&lock, MAX_FINDINGS, 0).is_empty());

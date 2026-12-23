@@ -105,7 +105,7 @@ impl GuardConfig {
             Rule::lint(id).ok_or_else(|| {
                 parse_err(
                     &path,
-                    format!("{key}: unknown rule \"{id}\" (expected CG001-CG010)"),
+                    format!("{key}: unknown rule \"{id}\" (expected CG001-CG011)"),
                 )
             })
         };

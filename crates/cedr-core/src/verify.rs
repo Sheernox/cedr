@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::discovery::{self, Client};
 use crate::finding::{Finding, Report, Rule, Severity};
+use crate::hooks::{self, Hook};
 use crate::lock;
 use crate::source::{Source, public_source};
 use crate::{Result, skill};
@@ -87,11 +88,83 @@ pub fn verify_with(root: &Path, require_typed_pins: bool) -> Result<Verification
         }
     }
 
+    findings.extend(match hooks::discover(root) {
+        Ok(hooks) if lock.hooks_pinned => hook_findings(&lock, lock_file, &hooks),
+        Ok(hooks) if hooks.is_empty() => Vec::new(),
+        Err(e) if lock.hooks_pinned => return Err(e),
+        // Every lock written before hooks were pinned is here: say so without failing its CI.
+        _ => vec![Finding::new(
+            Rule::Cv007,
+            Severity::Warning,
+            lock_file,
+            None,
+            "this repo has agent hooks the lock does not cover; run `cedr guard lock` to pin them",
+        )],
+    });
     findings.extend(mcp_findings(&lock, lock_file, &ws.servers, |_, _| true));
     Ok(Verification {
         report: Report::new(findings),
         skipped: ws.skipped,
     })
+}
+
+/// Hooks have no names, so entries are paired by what they share: first all of it, then all but
+/// their scripts, then only their file and event. What is left was added or removed.
+fn hook_findings(lock: &lock::Lock, lock_file: &str, hooks: &[Hook]) -> Vec<Finding> {
+    let mut pinned: Vec<&lock::HookEntry> = lock.hook.iter().collect();
+    let mut current: Vec<&Hook> = hooks.iter().collect();
+    let mut findings = Vec::new();
+    let mut pair = |same: &dyn Fn(&lock::HookEntry, &Hook) -> bool,
+                    changed: Option<(Rule, &str)>| {
+        current.retain(|hook| {
+            let Some(at) = pinned.iter().position(|e| same(e, hook)) else {
+                return true;
+            };
+            pinned.remove(at);
+            if let Some((rule, what)) = changed {
+                findings.push(Finding::new(
+                    rule,
+                    Severity::Error,
+                    &hook.path,
+                    hook.line,
+                    format!("{what} the {} since it was pinned", hook.label()),
+                ));
+            }
+            false
+        });
+    };
+    let place = |e: &lock::HookEntry, h: &Hook| {
+        (e.client, &e.path, &e.event) == (h.client, &h.path, &h.event)
+    };
+    let entry = |e: &lock::HookEntry, h: &Hook| {
+        place(e, h) && (&e.matcher, &e.content) == (&h.matcher, &h.content)
+    };
+    pair(&|e, h| entry(e, h) && e.scripts == h.scripts, None);
+    pair(&entry, Some((Rule::Cv001, "a script changed for")));
+    pair(&place, Some((Rule::Cv005, "the config changed for")));
+    for hook in current {
+        findings.push(Finding::new(
+            Rule::Cv002,
+            Severity::Error,
+            &hook.path,
+            hook.line,
+            format!("a {} was added and is not in {lock_file}", hook.label()),
+        ));
+    }
+    for e in pinned {
+        findings.push(Finding::new(
+            Rule::Cv003,
+            Severity::Error,
+            &e.path,
+            None,
+            format!(
+                "a {} hook ({}) was removed since it was pinned",
+                e.event,
+                e.client.as_str()
+            ),
+        ));
+    }
+    findings
 }
 
 /// Compare the chosen server keys so Sync can reuse the pin rules for just the entries it wrote.

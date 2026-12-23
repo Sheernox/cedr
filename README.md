@@ -14,11 +14,11 @@
 
 <br>
 
-Coding agents each keep their own config, plan limits and logs, so using more than one means copying setup by hand, guessing which plan has room left, and trusting skills and MCP servers nobody pinned. `cedr`, the command line tool behind [cedr.dev](https://cedr.dev), runs them all from one place:
+Coding agents each keep their own config, plan limits and logs, so using more than one means copying setup by hand, guessing which plan has room left, and trusting skills, hooks and MCP servers nobody pinned. `cedr`, the command line tool behind [cedr.dev](https://cedr.dev), runs them all from one place:
 
 - **Route** picks the agent, model and effort for each task, and skips plans near their limits.
 - **Council** has reviewers from several vendors check a change, and blocks on any serious finding.
-- **Guard** pins the skills and MCP servers your agents load, and fails CI when one changes.
+- **Guard** pins the skills, hooks and MCP servers your agents load, and fails CI when one changes.
 - **Sync** turns one set of rules, skills and MCP servers into each agent's own files.
 - **Monitor** reports tokens, cost and plan limits across every agent, from local logs.
 - **Compare** tests whether a new model or setup actually does better, with your own tasks.
@@ -186,7 +186,7 @@ Run `cedr council skill` for the review procedure. Councils support spare member
 | Command | What it does |
 | --- | --- |
 | `cedr guard lint` | Find problems in a repo's agent setup |
-| `cedr guard lock` | Pin every skill and MCP server in `.cedr/guard.lock` |
+| `cedr guard lock` | Pin every skill, hook and MCP server in `.cedr/guard.lock` |
 | `cedr guard verify` | Fail when the setup no longer matches the lock (offline) |
 | `cedr guard outdated` | Inspect newer npm versions and their surface changes without running them |
 | `cedr guard push` | Send pins and findings to your organization's Guard page; `--updates` includes npm updates |

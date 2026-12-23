@@ -375,7 +375,9 @@ mod tests {
         entries.push(local);
         let lock = Lock {
             version: 1,
+            hooks_pinned: true,
             skill: vec![],
+            hook: vec![],
             mcp: entries,
         };
         let report = check(root.path(), &lock, Ok(&registry)).unwrap();

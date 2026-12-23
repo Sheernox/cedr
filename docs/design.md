@@ -7,7 +7,7 @@ The frozen contract for Guard: its commands, JSON shapes, lint rules and lock fi
 Guard covers the loop end to end on one machine:
 
 1. `cedr guard lint` finds problems in a repo's agent setup.
-2. `cedr guard lock` pins every skill and MCP server and snapshots each server's tool surface.
+2. `cedr guard lock` pins every skill, hook and MCP server and snapshots each server's tool surface.
 3. `cedr guard verify` fails CI when the setup drifts from the lock; the GitHub Action runs `lint` and `verify` on pull requests.
 4. `cedr guard push` sends the pinned inventory and the latest findings to the cedr.dev app, which shows every repo of an organization in one place.
 5. `cedr guard remote` compares what remote MCP servers list now with what the lock recorded.
@@ -61,7 +61,7 @@ rule = "CG009"
 paths = [".agents/skills/security-audit/**"]   # globs over the finding's path, `/` separators
 ```
 
-- Every key is optional; a missing file is the empty config. An unknown `version`, an unknown key, a rule id that is not `CG001`-`CG010`, a skill root that is absolute, is the root itself, contains `..` or does not exist, and an invalid glob all fail with exit 2 and a message naming the file and key.
+- Every key is optional; a missing file is the empty config. An unknown `version`, an unknown key, a rule id that is not `CG001`-`CG011`, a skill root that is absolute, is the root itself, contains `..` or does not exist, and an invalid glob all fail with exit 2 and a message naming the file and key.
 - Extra skill roots are discovered, linted, locked and verified like the standard ones, under the same containment rule. A skill name found in two roots is two entries; the lock keys skills by `path`, so they never collide.
 - `ignore` and `allow` apply to `cedr guard lint` only. `cedr guard verify` findings are never suppressed: drift from the lock is what the lock is for.
 
@@ -81,9 +81,24 @@ paths = [".agents/skills/security-audit/**"]   # globs over the finding's path, 
 | Antigravity | | | `.agents/mcp_config.json` (`mcpServers`; `serverUrl` is remote) | |
 | Grok | | `.grok/skills/<name>/SKILL.md` | `.grok/config.toml` (`[mcp_servers.<name>]`) | |
 
-Each JSON MCP file in this table must hold a JSON object: an array, scalar or `null` file is an error naming it (exit 2, and `cedr guard lock` writes nothing), while an object without the MCP section has no servers. Lint also requires `.claude/settings.json` to hold an object when it checks permissions; lock and verify do not read that permissions file. A server entry is stdio (`command`, `args`, `env`) or remote (`url`, `httpUrl`, `serverUrl`, or `type`/`transport` of `http`/`sse`). Clients are `claude`, `codex`, `cursor`, `gemini`, `copilot`, `opencode`, `antigravity` and `grok`. The same server name in two clients is two lock entries keyed by `client` and `name`.
+Each JSON MCP file in this table must hold a JSON object: an array, scalar or `null` file is an error naming it (exit 2, and `cedr guard lock` writes nothing), while an object without the MCP section has no servers. The same holds for each file with hooks, `.claude/settings.json` included. A server entry is stdio (`command`, `args`, `env`) or remote (`url`, `httpUrl`, `serverUrl`, or `type`/`transport` of `http`/`sse`). Clients are `claude`, `codex`, `cursor`, `gemini`, `copilot`, `opencode`, `antigravity` and `grok`. The same server name in two clients is two lock entries keyed by `client` and `name`.
 
 Skill directories and the files in them are read only when their canonical path stays inside the canonical root (a `.claude/skills` link into `.agents/skills` is fine). A file symlink inside a skill is never followed: lint sees its target text; hashing uses its raw target bytes with a symlink type tag. A skill directory whose canonical path escapes the root is skipped, never read: `cedr guard lint` reports it as CG010, and `cedr guard lock` and `cedr guard verify` print `skipped <path>: links outside the repo` on stderr and carry on with the rest.
+
+**Hooks** are commands an agent runs by itself, some as soon as a session opens, so a repo that adds one runs code on everyone's machine. Guard reads them from:
+
+| Agent | Files |
+|---|---|
+| Claude | `.claude/settings.json` (`hooks`); lint also reads `.claude/settings.local.json`, one person's own file, which is never pinned |
+| Codex | `.codex/hooks.json` (`hooks`), `.codex/config.toml` (`[hooks]`) |
+| Cursor | `.cursor/hooks.json` (`hooks`) |
+| Gemini CLI | `.gemini/settings.json` (`hooks`) |
+| Copilot | `.github/hooks/*.json` and `.github/copilot/settings.json` (`hooks`) |
+| Antigravity | `.agents/hooks.json` (named groups; one with `enabled: false` is skipped) |
+| Grok | `.grok/hooks/*.json` (`hooks`) |
+| opencode | `.opencode/plugin/` and `.opencode/plugins/`: each `.js` or `.ts` file is one hook with the event `plugin` |
+
+An event's list holds hooks, or groups of hooks with a `matcher`; each hook is one entry. A script a hook runs is a repo file its command names, after a leading variable (`$CLAUDE_PROJECT_DIR/`, `${VAR}/`, `%VAR%\`) or `$(git rev-parse --show-toplevel)/` is taken as the root: a file with a script extension, or one in the place of a program. Files outside the root are never read. Findings name the agent, event and file, never the command.
 
 **Source resolution** for stdio servers:
 - `npx [-y] <pkg>[@<ver>]`, `pnpm dlx`, `bunx` give `npm:<pkg>@<ver>`; no version or a dist-tag (`latest`, `next`) is unpinned.
@@ -111,8 +126,9 @@ Findings never show a URL's user info, query or fragment, and show a `command:` 
 | CG008 | warning | A remote MCP server over plain `http://` that is not localhost |
 | CG009 | per pattern | A ported SkillSpector pattern matched in a skill directory; SkillSpector high maps to error, medium and low to warning, and the message keeps the original severity |
 | CG010 | error | A skill directory that links outside the repo root (it is skipped, not read) |
+| CG011 | error | A hook, or a script it runs, that downloads code and runs it: `curl ... \| sh`, `bash <(curl ...)`, `eval "$(curl ...)"`, `irm ... \| iex`, or a file saved by `curl` or `wget` and then run or made executable. Downloads that are only read, such as `curl ... \| jq`, are not reported |
 
-`cedr guard lint [PATH] [--format text|json|github|sarif|gitlab] [--strict]`. With no findings, text output is one line, `cedr: no findings in <n> instruction files, <n> skills and <n> MCP servers`; the machine formats keep their shapes (empty results in SARIF, `[]` in GitLab). Exit 0 when clean, 1 when any error is found (or any warning with `--strict`), 2 on usage or I/O failure.
+`cedr guard lint [PATH] [--format text|json|github|sarif|gitlab] [--strict]`. With no findings, text output is one line, `cedr: no findings in <n> instruction files, <n> skills, <n> hooks and <n> MCP servers`; the machine formats keep their shapes (empty results in SARIF, `[]` in GitLab). Exit 0 when clean, 1 when any error is found (or any warning with `--strict`), 2 on usage or I/O failure.
 
 `--format github` (lint and verify) prints one GitHub Actions workflow command per finding, `::error file=<path>,line=<line>,title=<rule>::<message>` (`::warning` for warnings; `line=` omitted when `line` is null), so findings show as annotations on the pull request. Values are escaped as the runner expects: `%` `\r` `\n` as `%25` `%0D` `%0A` in the message, and additionally `:` and `,` as `%3A` and `%2C` in properties. Diagnostics on stderr escape control characters in repo paths, so no repo content starts a workflow command. A last line `cedr: <n> errors, <m> warnings` follows on stdout.
 
@@ -181,10 +197,11 @@ Changes are ordered by severity (high first), then kind name alphabetically, the
 
 ## Lock file
 
-`.cedr/guard.lock` (see Repo files), TOML, written deterministically through a temporary file and a rename (so a failed write never leaves a partial lock, and a symlink at the path is replaced, never written through; `.cedr/` and `.cedr/surfaces/` must resolve inside the repo) (all `[[skill]]` entries by name, then all `[[mcp]]` entries by client and name).
+`.cedr/guard.lock` (see Repo files), TOML, written deterministically through a temporary file and a rename (so a failed write never leaves a partial lock, and a symlink at the path is replaced, never written through; `.cedr/` and `.cedr/surfaces/` must resolve inside the repo) (all `[[skill]]` entries by name, then all `[[hook]]` entries by client, file, event, matcher and digest, then all `[[mcp]]` entries by client and name).
 
 ```toml
 version = 1
+hooks_pinned = true                # absent in a lock from before hooks were pinned (CV007)
 
 [[skill]]
 name = "deploy"
@@ -192,6 +209,14 @@ path = ".agents/skills/deploy"
 content = "sha256-<hex>"            # over `<path>\0<len>\0<bytes>` per file in path order; a symlink uses `<path>\0l<len>\0<raw target bytes>`
 typed = true                       # the hash distinguishes regular files from symlinks
 allowed_tools = ["Bash(npm run *)"] # from SKILL.md frontmatter `allowed-tools`, empty when absent
+
+[[hook]]
+client = "claude"
+path = ".claude/settings.json"
+event = "PreToolUse"
+matcher = "Bash"                    # omitted when the hook has none
+content = "sha256-<hex>"            # canonical JSON of the entry, with `env` and `headers` reduced to their names; an opencode plugin's bytes
+scripts = "sha256-<hex>"            # over `<path>\0<len>\0<bytes>` per script it runs, in path order; omitted when it runs none
 
 [[mcp]]
 client = "claude"
@@ -212,9 +237,11 @@ egress = ["api.github.com"]
 - Extracts npm surfaces statically. `--offline` skips the network and records `method = "none"`.
 - `--introspect` runs each stdio server with its configured command and a cleared environment holding only `PATH`, `HOME` and the configured env, calls `initialize` and `tools/list` with a 20-second timeout, and uses that surface (`method = "introspect"`). Egress and capabilities still come from static extraction when the package could be fetched. It prints a warning first: this executes the configured servers.
 
-`cedr guard verify [PATH] [--format text|json|github|sarif|gitlab] [--require-typed-pins]` never touches the network. It fails (exit 1) when a skill's content hash differs, a skill or server was added or removed, or a server's source or launch changed. Findings use the lint JSON shape with rules `CV001` (content changed), `CV002` (added), `CV003` (removed), `CV004` (source changed) and `CV005` (launch changed: command, arguments, env keys or URL). Env values are never hashed or stored, only their keys.
+`cedr guard verify [PATH] [--format text|json|github|sarif|gitlab] [--require-typed-pins]` never touches the network. It fails (exit 1) when a skill's content hash differs, a skill, hook or server was added or removed, a hook or a script it runs changed, or a server's source or launch changed. Findings use the lint JSON shape with rules `CV001` (a skill's content or a hook's script changed), `CV002` (added), `CV003` (removed), `CV004` (source changed) and `CV005` (a server's launch changed: command, arguments, env keys or URL; or a hook's entry or matcher changed). Env values are never hashed or stored, only their keys.
 
 A skill pin without `typed = true` produces a separate `CV006` legacy untyped skill pin finding. Verify accepts a matching current hash or, for an unmarked pin, a matching legacy hash that used the link target text as content. Other mismatches still produce `CV001`. Unmarked hashes cannot always tell a file from a symlink, even if the current skill contains only regular files. `CV006` is a warning by default and an error with `--require-typed-pins`. From the repo root, run `cedr guard lock`, then review `git diff -- .cedr/guard.lock .cedr/surfaces/` before committing the refreshed pins.
+
+A lock without `hooks_pinned` was written before hooks were pinned. When the repo has hooks, verify then gives one `CV007` warning instead of failing, until `cedr guard lock` pins them. An older `cedr` ignores the hook entries, and drops them when it writes the lock.
 
 ## Remote servers
 
@@ -265,11 +292,12 @@ It reads the lock (exit 2 with `no lock: run cedr guard lock first` when there i
  "skills": [{"name": "deploy", "path": ".agents/skills/deploy", "content": "sha256-...", "allowed_tools": ["Bash(npm run *)"]}],
  "mcp": [{"client": "claude", "name": "github", "transport": "stdio", "source": "npm:@acme/mcp-github@1.4.2", "pinned": true,
           "method": "static", "surface": "sha256-...", "tools": ["create_issue"], "egress": ["api.github.com"]}],
+ "hooks": [{"client": "claude", "event": "PreToolUse", "count": 2}],
  "lint": [<lint findings>], "verify": [<verify findings>]}
 ```
 
 - `repo` is `--repo` or the name of the canonical root directory; it must match `[A-Za-z0-9._/-]{1,128}` after that, or the push fails naming the flag. `commit` is the 40-hex `HEAD` of the repo when it is a git checkout (read from `.git`, no `git` process), else `null`.
-- `skills` and `mcp` are the lock's entries in lock order; `surface` is `null` with method `none`. Findings use the lint JSON shape (`lint` after `guard.toml` suppression).
+- `skills` and `mcp` are the lock's entries in lock order; `surface` is `null` with method `none`. `hooks` counts the lock's hooks by agent and event. Findings use the lint JSON shape (`lint` after `guard.toml` suppression).
 - Limits: strings cut to 1024 characters (names, paths and sources to 256), lists to 512 entries (`tools` and `egress` 256 per server, each finding list 1000), so the app never refuses a push for one long value; each list cut short prints `sent N of M <what>` as a warning. The app refuses a body over 2 MiB (413) and any value over these limits (400); a push that would exceed 2 MiB fails before sending, naming the size. It never sends file contents, env values, launch commands or absolute paths, and a `url:` source goes without its user info, query or fragment.
 - The app shows when it received each push (not the client's `at`), keeps at most 200 repos and 32 MiB of stored pushes per organization (the oldest pushes are dropped first), and keeps a repo's push when its sender leaves the organization. Owners and admins can remove a repo's record.
 - `--updates` adds `"updates": [{"client", "name", "source", "latest", "severity", "changes", "kinds"}]` from `cedr guard outdated`, where `changes` is the number of surface changes and `kinds` counts them by change kind, such as `{"egress_added": 2, "description_changed": 1}` (at most 512 updates). Counts only: hosts, descriptions and schemas are not sent; without it the field is absent. The GitHub Action passes it.
