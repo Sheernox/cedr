@@ -226,13 +226,157 @@ pub fn report(db: &Store) -> Result<Value> {
     let mut q=db.db.prepare("SELECT data FROM readings r WHERE at=(SELECT max(at) FROM readings x WHERE x.harness=r.harness AND x.window=r.window) ORDER BY harness,window")?;
     let rows = q
         .query_map([], |r| r.get::<_, String>(0))?
-        .map(|r| Ok(project(serde_json::from_str(&r?)?, Utc::now().timestamp())))
+        .map(|r| {
+            let mut v = project(serde_json::from_str(&r?)?, Utc::now().timestamp());
+            v["burnPerHour"] = json!(burn(&history(db, &v)?));
+            Ok(v)
+        })
         .collect::<Result<Vec<_>>>()?;
     Ok(json!(rows))
+}
+
+/// A window's recent readings, newest first.
+fn history(db: &Store, row: &Value) -> Result<Vec<Value>> {
+    let mut q = db.db.prepare_cached(
+        "SELECT data FROM readings WHERE harness=? AND window=? ORDER BY at DESC LIMIT 400",
+    )?;
+    q.query_map(
+        rusqlite::params![row["harness"].as_str(), row["window"].as_str()],
+        |r| r.get::<_, String>(0),
+    )?
+    .map(|r| Ok(serde_json::from_str(&r?)?))
+    .collect()
+}
+
+/// Percentage points an hour, measured between the readings of the hour up to the newest one. None
+/// when they span under five minutes: a rate from two close readings says nothing. The walk back
+/// stops where use was higher, since the window reset in between.
+fn burn(newest_first: &[Value]) -> Option<f64> {
+    let point = |v: &Value| {
+        let at = chrono::DateTime::parse_from_rfc3339(v["at"].as_str()?).ok()?;
+        Some((at.timestamp(), v["percent"].as_f64()?))
+    };
+    let newest = point(newest_first.first()?)?;
+    let mut oldest = newest;
+    for (at, percent) in newest_first.iter().skip(1).map_while(point) {
+        if newest.0 - at > 3600 || percent > oldest.1 {
+            break;
+        }
+        oldest = (at, percent);
+    }
+    let seconds = newest.0 - oldest.0;
+    (seconds >= 300).then(|| (newest.1 - oldest.1) * 3600.0 / seconds as f64)
+}
+
+/// Decides when `cedr monitor limits --watch --notify` speaks: once as a window reaches 90%, once
+/// at its limit, and again only after it reset.
+#[derive(Default)]
+pub struct Alerts(std::collections::HashMap<(String, String), u8>);
+
+/// One notification's text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Alert {
+    pub title: String,
+    pub body: String,
+}
+
+impl Alerts {
+    pub fn due(&mut self, rows: &Value, now: i64) -> Vec<Alert> {
+        let mut out = Vec::new();
+        for r in rows.as_array().into_iter().flatten() {
+            let (Some(harness), Some(window), Some(percent)) = (
+                r["harness"].as_str(),
+                r["window"].as_str(),
+                r["percent"].as_f64(),
+            ) else {
+                continue;
+            };
+            let reset = r["resetsAt"]
+                .as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+            let level = match percent {
+                // The reading is from before the reset.
+                _ if reset.is_some_and(|t| t.timestamp() <= now) => 0,
+                p if p >= 100.0 => 2,
+                p if p >= 90.0 => 1,
+                _ => 0,
+            };
+            let told = self
+                .0
+                .entry((harness.to_owned(), window.to_owned()))
+                .or_default();
+            if level > *told {
+                // Window ids can come from a feed.
+                let plain = |s: &str| {
+                    s.chars()
+                        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+                        .take(64)
+                        .collect::<String>()
+                };
+                let harness = plain(harness);
+                out.push(Alert {
+                    title: if level == 2 {
+                        format!("{harness} is at its limit")
+                    } else {
+                        // Rounding up would call 99.6% the limit.
+                        format!("{harness} is at {:.0}%", percent.floor())
+                    },
+                    body: match reset {
+                        Some(t) => format!(
+                            "{} resets {}",
+                            plain(window),
+                            t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+                        ),
+                        None => plain(window),
+                    },
+                });
+            }
+            *told = level;
+        }
+        out
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn burn_measures_one_window_cycle_over_at_most_an_hour() {
+        let rows = |points: &[(i64, f64)]| -> Vec<Value> {
+            points
+                .iter()
+                .map(|(minute, percent)| {
+                    json!({"at": crate::report::stamp(1_800_000_000 + minute * 60), "percent": percent})
+                })
+                .collect()
+        };
+        // Older than an hour, so the first reading does not count.
+        assert_eq!(burn(&rows(&[(90, 30.0), (60, 24.0), (0, 0.0)])), Some(12.0));
+        // The window reset between 80% and 2%.
+        assert_eq!(burn(&rows(&[(40, 6.0), (20, 2.0), (10, 80.0)])), Some(12.0));
+        assert_eq!(burn(&rows(&[(30, 5.0), (0, 5.0)])), Some(0.0));
+        assert_eq!(burn(&rows(&[(4, 9.0), (0, 1.0)])), None);
+        assert_eq!(burn(&rows(&[(4, 9.0)])), None);
+        assert_eq!(burn(&[]), None);
+    }
+    #[test]
+    fn alerts_fire_once_per_level_and_again_after_a_reset() {
+        let mut alerts = Alerts::default();
+        let mut titles = |percent: f64, reset: i64| {
+            let rows = json!([{"harness": "codex", "window": "primary<b>", "percent": percent,
+                "resetsAt": crate::report::stamp(reset)}]);
+            let due = alerts.due(&rows, 1000);
+            assert!(due.iter().all(|a| a.body.starts_with("primaryb resets ")));
+            due.into_iter().map(|a| a.title).collect::<Vec<_>>()
+        };
+        assert!(titles(89.9, 2000).is_empty());
+        assert_eq!(titles(90.0, 2000), ["codex is at 90%"]);
+        assert!(titles(99.6, 2000).is_empty());
+        assert_eq!(titles(100.0, 2000), ["codex is at its limit"]);
+        assert!(titles(100.0, 2000).is_empty());
+        // The same reading after its reset says nothing about the new window.
+        assert!(titles(100.0, 1000).is_empty());
+        assert_eq!(titles(95.0, 3000), ["codex is at 95%"]);
+    }
     #[test]
     fn boundaries() {
         let v = json!({"percent":50,"resetsAt":"1970-01-01T01:40:00Z","windowMinutes":100});

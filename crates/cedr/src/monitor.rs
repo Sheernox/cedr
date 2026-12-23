@@ -4,7 +4,7 @@ use cedr_route::config::Sync;
 use clap::{Args, Subcommand};
 use serde_json::Value;
 use std::{
-    io::{ErrorKind, Write},
+    io::{ErrorKind, IsTerminal, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     time::Duration,
@@ -56,8 +56,18 @@ enum MonitorCommand {
         #[arg(long,default_value="text",value_parser=["text","json"])]
         format: String,
     },
-    /// Each plan window's use, reset, projection and outlook
+    /// Each plan window's use, burn rate, reset, projection and outlook
     Limits {
+        /// Refresh until stopped with Ctrl-C; json prints one line per refresh
+        #[arg(long)]
+        watch: bool,
+        /// Seconds between refreshes
+        #[arg(long, value_name = "SECONDS", default_value_t = 60, requires = "watch",
+              value_parser = clap::value_parser!(u64).range(10..=3600))]
+        interval: u64,
+        /// Send a desktop notification when a window reaches 90% and its limit (Linux and macOS)
+        #[arg(long, requires = "watch")]
+        notify: bool,
         /// json prints them for scripts and agents
         #[arg(long,default_value="text",value_parser=["text","json"])]
         format: String,
@@ -122,6 +132,12 @@ fn execute(a: MonitorArgs) -> Result<()> {
             println!("Monitor store removed");
         }
         Some(MonitorCommand::Schedule { every, remove }) => schedule(every, remove, false)?,
+        Some(MonitorCommand::Limits {
+            watch: true,
+            interval,
+            notify,
+            format,
+        }) => watch_limits(interval, notify, format == "json")?,
         command => {
             // A push settles its lock, organization and key before collecting, so a machine with nowhere to send
             // counts says so at once instead of after reading every log.
@@ -188,7 +204,7 @@ fn execute(a: MonitorArgs) -> Result<()> {
                     limit,
                     format,
                 }) => print_rows(&monitor::report::sessions(&db, &since, limit)?, &format),
-                Some(MonitorCommand::Limits { format }) => {
+                Some(MonitorCommand::Limits { format, .. }) => {
                     for e in monitor::limits::refresh(&db) {
                         eprintln!("cedr: {e}");
                     }
@@ -251,6 +267,97 @@ fn execute(a: MonitorArgs) -> Result<()> {
     }
     Ok(())
 }
+fn read_limits() -> Result<(Value, Vec<String>)> {
+    let db = monitor::collect()?;
+    let warnings = monitor::limits::refresh(&db);
+    Ok((monitor::limits::report(&db)?, warnings))
+}
+
+/// `monitor limits --watch` (docs/monitor.md, Commands). Only the first read can fail the command: a
+/// busy store or an agent that is updating should not end a view left open for hours.
+fn watch_limits(interval: u64, notify: bool, json: bool) -> Result<()> {
+    if notify {
+        notifier()?;
+    }
+    let mut alerts = monitor::limits::Alerts::default();
+    let redraw = !json && std::io::stdout().is_terminal();
+    let mut last = None;
+    loop {
+        let (rows, mut warnings) = match (read_limits(), &last) {
+            (Ok(read), _) => read,
+            (Err(e), None) => return Err(e),
+            (Err(e), Some(rows)) => (
+                Value::clone(rows),
+                vec![format!("not refreshed, showing the previous readings: {e}")],
+            ),
+        };
+        if notify {
+            for alert in alerts.due(&rows, chrono::Utc::now().timestamp()) {
+                if let Err(e) = send_notification(&alert) {
+                    warnings.push(format!("notification not sent: {e}"));
+                }
+            }
+        }
+        if redraw {
+            // Home, then clear to the end, so the view stays in place.
+            print!("\x1b[H\x1b[2J");
+        }
+        if json {
+            println!("{rows}");
+        } else {
+            println!(
+                "Plan limits at {}, every {interval}s (Ctrl-C stops)",
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+            );
+            print_rows(&rows, "text");
+            if rows.as_array().is_none_or(Vec::is_empty) {
+                println!("No plan readings yet; cedr doctor --product route,monitor says why");
+            }
+        }
+        std::io::stdout().flush()?;
+        for w in warnings {
+            eprintln!("cedr: {w}");
+        }
+        last = Some(rows);
+        std::thread::sleep(Duration::from_secs(interval));
+    }
+}
+
+/// The program that shows a desktop notification here.
+fn notifier() -> Result<&'static str> {
+    let program = match std::env::consts::OS {
+        "linux" => "notify-send",
+        "macos" => "osascript",
+        os => return Err(format!("--notify is not supported on {os}").into()),
+    };
+    if !cedr_route::machine::installed(program) {
+        return Err(format!("--notify needs {program} on PATH").into());
+    }
+    Ok(program)
+}
+
+fn send_notification(alert: &monitor::limits::Alert) -> Result<()> {
+    let program = notifier()?;
+    let mut cmd = Command::new(program);
+    if program == "osascript" {
+        // The text goes in as arguments, never as script.
+        for line in [
+            "on run argv",
+            "display notification (item 2 of argv) with title (item 1 of argv)",
+            "end run",
+        ] {
+            cmd.args(["-e", line]);
+        }
+    } else {
+        cmd.args(["--app-name=cedr", "--"]);
+    }
+    cmd.args([&alert.title, &alert.body]);
+    if !cedr_compare::exec::run_cleanup(cmd, Duration::from_secs(10))?.succeeded() {
+        return Err(format!("{program} failed").into());
+    }
+    Ok(())
+}
+
 /// Where `monitor push` would send, refusing a destination it could not send to. Shared with the MCP tool.
 pub(crate) fn dry_run_target(org: Option<&str>, config: Option<&Path>) -> Result<Sync> {
     let c = monitor::config::Config::load()?;
@@ -563,11 +670,15 @@ fn print_rows(v: &Value, format: &str) {
                 display(&r["outlook"])
             );
             println!(
-                "  reset={} elapsed={} runout={}",
+                "  reset={} elapsed={} burn={} runout={}",
                 display(&r["resetsAt"]),
                 r["elapsedShare"]
                     .as_f64()
                     .map(|share| format!("{:.0}%", share * 100.0))
+                    .unwrap_or_else(|| "unknown".into()),
+                r["burnPerHour"]
+                    .as_f64()
+                    .map(|n| format!("{n:.1}%/h"))
                     .unwrap_or_else(|| "unknown".into()),
                 display(&r["runsOutAt"])
             );

@@ -214,7 +214,7 @@ Commit the sources, generated files and `.cedr/sync.lock`. Sync refuses unmanage
 | Command | What it does |
 | --- | --- |
 | `cedr monitor` | Report tokens, cache use and API-equivalent cost; for example `--since 7d --by model` |
-| `cedr monitor limits` | Each plan window's use, reset, projection and outlook |
+| `cedr monitor limits` | Each plan window's use, burn rate, reset, projection and outlook; `--watch` keeps it open, `--notify` tells you at 90% and at the limit |
 | `cedr monitor sessions` | The costliest sessions |
 | `cedr monitor sources` | What Monitor found for each agent, and why one has no data |
 | `cedr monitor push --org <id>` | Send hourly counts and plan readings to your organization |

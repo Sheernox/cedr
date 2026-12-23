@@ -477,3 +477,57 @@ fn reports_price_with_the_fetched_table_and_cache_it() {
         "{check}"
     );
 }
+/// The watch loop never ends by itself: each printed line is the signal that a refresh finished.
+#[cfg(target_os = "linux")]
+#[test]
+fn watched_limits_print_a_line_per_refresh_and_notify_once() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    let s = common::Scratch::new(0.0, 0.0);
+    let bin = s.dir.path().join("bin");
+    let captures = s.dir.path().join("state/cedr/readings");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&captures).unwrap();
+    let now = chrono::Utc::now();
+    let capture = serde_json::json!({"harnesses": [{"harness": "claude", "fetchedAt": now.to_rfc3339(),
+        "windows": [{"id": "five_hour", "kind": "session", "percent": 93.0,
+                     "resetsAt": (now + chrono::Duration::hours(1)).to_rfc3339()}]}]});
+    std::fs::write(captures.join("claude.json"), capture.to_string()).unwrap();
+    let watch = |args: &[&str]| {
+        let mut c = s.command(&["monitor", "limits", "--watch"]);
+        c.args(args).env("PATH", &bin).env("CEDR_TELEMETRY", "0");
+        c
+    };
+    // No notifier on PATH: refused before the loop starts.
+    let out = watch(&["--notify"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("notify-send"));
+
+    let log = s.dir.path().join("notified");
+    let notifier = bin.join("notify-send");
+    std::fs::write(
+        &notifier,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&notifier, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut child = watch(&["--notify", "--interval", "10", "--format", "json"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let rows: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(rows[0]["percent"], 93.0);
+    assert!(rows[0]["burnPerHour"].is_null());
+    let sent = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        sent.starts_with("--app-name=cedr -- claude is at 93% five_hour resets "),
+        "{sent}"
+    );
+    assert_eq!(sent.lines().count(), 1);
+}
