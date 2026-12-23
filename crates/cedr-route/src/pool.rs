@@ -254,6 +254,13 @@ pub fn pool_with(
             usage: None,
         };
     }
+    if readings.freed.contains(&format!("{harness}/{model}")) {
+        return Pool {
+            state: State::Ready,
+            summary: format!("{harness} reset"),
+            usage: None,
+        };
+    }
     let unknown = |summary: String| Pool {
         state: State::Unknown,
         summary,

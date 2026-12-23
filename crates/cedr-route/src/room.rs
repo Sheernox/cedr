@@ -46,11 +46,14 @@ impl Context<'_> {
     pub fn room(&self, route_id: &str, size: Size, avoid: &[String]) -> Result<Room> {
         let pick = self.pick(route_id, size, avoid)?;
         let route = &self.config.routes[route_id];
-        let needed = if route.council { route.quorum() } else { 1 };
-        let missing = needed.max(1).saturating_sub(pick.delegates.len());
+        let needed = if route.council {
+            route.quorum().max(1)
+        } else {
+            1
+        };
         let mut room = Room {
             route: route_id.to_string(),
-            ready: missing == 0,
+            ready: pick.delegates.len() >= needed,
             targets: pick.delegates.iter().map(|d| d.target.clone()).collect(),
             waiting: Vec::new(),
             next: None,
@@ -60,8 +63,6 @@ impl Context<'_> {
         if room.ready {
             return Ok(room);
         }
-        // One entry per seat, each the earliest its plans allow: a council counts seats, not plans.
-        let mut seats: Vec<Option<DateTime<Utc>>> = Vec::new();
         if route.enabled {
             for c in route
                 .candidates
@@ -69,19 +70,30 @@ impl Context<'_> {
                 .take_while(|c| c.target != "self")
                 .filter(|c| c.takes_size(size))
             {
-                let plans = self.full_plans(c, route, size, avoid);
-                if plans.is_empty() || plans.iter().any(|p| room.targets.contains(&p.target)) {
-                    continue;
-                }
-                seats.push(plans.iter().filter_map(|p| p.until).min());
-                for plan in plans {
+                for plan in self.full_plans(c, route, size, avoid) {
                     if !room.waiting.iter().any(|w| w.target == plan.target) {
                         room.waiting.push(plan);
                     }
                 }
             }
         }
-        if seats.len() < missing {
+        // The picker itself says who would take the work then: only it knows which seats share a
+        // plan, and which of them the plan can fill.
+        let enough = |freed: &dyn Fn(&Waiting) -> bool| -> Result<bool> {
+            let mut readings = self.readings.clone();
+            readings.freed = room
+                .waiting
+                .iter()
+                .filter(|w| freed(w))
+                .map(|w| w.target.clone())
+                .collect();
+            let then = Context {
+                readings: &readings,
+                ..*self
+            };
+            Ok(then.pick(route_id, size, avoid)?.delegates.len() >= needed)
+        };
+        if !enough(&|_| true)? {
             room.stop = pick.stop;
             room.reason = Some(match pick.reason {
                 Some(reason) => reason,
@@ -93,9 +105,15 @@ impl Context<'_> {
             });
             return Ok(room);
         }
-        let mut times: Vec<_> = seats.into_iter().flatten().collect();
+        let mut times: Vec<_> = room.waiting.iter().filter_map(|w| w.until).collect();
         times.sort_unstable();
-        room.next = times.get(missing - 1).copied();
+        times.dedup();
+        for at in times {
+            if enough(&|w| w.until.is_some_and(|until| until <= at))? {
+                room.next = Some(at);
+                break;
+            }
+        }
         Ok(room)
     }
 
@@ -275,6 +293,36 @@ mod tests {
             r.reason.as_deref(),
             Some("1 of the 3 members a quorum needs: claude=out, codex=avoided")
         );
+    }
+
+    #[test]
+    fn a_council_counts_a_shared_plan_for_one_seat() {
+        let route = |second: &str| {
+            format!(
+                "[harnesses.claude-b]\naccount = \"claude\"\nmodels = [\"opus\"]\n\
+                 [routes.r]\ncouncil = true\nquorum = 2\ncandidates = [{{ target = \"claude/opus\", share = [\"claude-b\"] }}, {{ target = \"{second}\" }}]\n"
+            )
+        };
+        // The second seat owns the plan the first one shares, so it can never fill both.
+        let r = room(
+            &route("claude-b/opus"),
+            Size::Medium,
+            &["claude"],
+            &[("claude-b", week(99.0, 6))],
+        );
+        assert!(!r.ready && r.next.is_none());
+        assert!(r.reason.is_some(), "{r:?}");
+        // The first seat is filled through the shared plan, so its own plan's reset adds nobody.
+        let plans = [
+            ("claude", week(99.0, 4)),
+            ("claude-b", week(1.0, 6)),
+            ("codex", week(99.0, 8)),
+        ];
+        let r = room(&route("codex/sol"), Size::Medium, &[], &plans);
+        assert_eq!(r.targets, ["claude-b/opus"]);
+        assert_eq!(r.next, day(8));
+        let r = room(&route("codex/sol"), Size::Medium, &["codex"], &plans);
+        assert!(r.reason.is_some(), "{r:?}");
     }
 
     #[test]

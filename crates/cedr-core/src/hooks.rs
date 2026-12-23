@@ -366,14 +366,17 @@ fn script_file(root: &Path, cwd: &str, word: &str) -> Option<String> {
     static VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:\$env:\w+|\$\w+|\$\{[^}]*\}|%\w+%)[/\\]+").expect("regex")
     });
-    let word = VARIABLE.replace(word, "");
-    let file = |word: &str| -> Option<PathBuf> {
-        [root.to_path_buf(), root.join(cwd)]
-            .iter()
-            .filter_map(|dir| fs::canonicalize(dir.join(word)).ok())
-            .find(|p| p.is_file() && p.starts_with(root))
+    let from_root = VARIABLE.replace(word, "");
+    let dir = match from_root.len() == word.len() {
+        // Every variable is a path of its own, so only a plain path starts at the hook's `cwd`.
+        true => root.join(VARIABLE.replace(cwd, "").as_ref()),
+        false => root.to_path_buf(),
     };
-    let path = file(&word).or_else(|| file(&word.replace('\\', "/")))?;
+    let file = |word: &str| -> Option<PathBuf> {
+        let path = fs::canonicalize(dir.join(word)).ok()?;
+        (path.is_file() && path.starts_with(root)).then_some(path)
+    };
+    let path = file(&from_root).or_else(|| file(&from_root.replace('\\', "/")))?;
     Some(relative(root, &path))
 }
 
@@ -640,6 +643,18 @@ mod tests {
         ] {
             assert_eq!(one(command, "a").scripts, None, "{command}");
         }
+        write(dir.path(), "check.sh", "echo root");
+        for (command, script) in [
+            ("bash check.sh", "tools/check.sh"),
+            ("bash $ROOT/check.sh", "check.sh"),
+        ] {
+            let text = json!({"hooks": {"stop": [{"bash": command, "cwd": "tools"}]}});
+            write(dir.path(), ".github/hooks/a.json", &text.to_string());
+            let hooks = discover(dir.path()).unwrap();
+            let hook = hooks.iter().find(|h| h.client == Client::Copilot).unwrap();
+            assert_eq!(hook.script_paths, [script], "{command}");
+        }
+        fs::remove_file(dir.path().join(".github/hooks/a.json")).unwrap();
         let before = one("tools/check.sh", "a");
         assert_eq!(one("tools/check.sh", "b"), before);
         let ordered = |env: &str| {

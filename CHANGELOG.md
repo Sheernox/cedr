@@ -6,7 +6,7 @@ Every release of the `cedr` CLI, newest first. The GitHub release notes for a ve
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.23.0.png" alt="cedr v0.23.0: live limits" width="770">
 
-**v0.23.0** · 16 changes from 1 contributor
+**v0.23.0** · 17 changes from 1 contributor
 
 ### Highlights
 **Guard now pins agent hooks.** A hook is a command an agent runs by itself, sometimes as soon as you open a repo. `cedr guard lock` records every hook a repo sets up for its agents, with the scripts each one names, and `cedr guard verify` fails when one is added, changed or removed. `cedr guard lint` reports hooks that download code and run it (CG011). See [docs/design.md](docs/design.md), Discovery.
@@ -59,6 +59,7 @@ Every release of the `cedr` CLI, newest first. The GitHub release notes for a ve
 * feat(route): wait until a plan has room for the work
 * feat(guard): pin agent hooks and flag ones that run downloaded code
 * docs(changelog): add hook pins, route wait and the one-line limits to 0.23.0
+* fix: pin hook scripts from their own folder and count council seats like a pick
 
 **Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.22.1...v0.23.0
 </details>

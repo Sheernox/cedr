@@ -12,7 +12,7 @@ Lint checks the repo setup, and verify detects local drift from the lock offline
 
 - Skill hashes do not include executable permission bits. A chmod alone does not change verification, and file modes differ across platforms.
 - A lock from before hooks were pinned gives a `CV007` warning when the repo has hooks. Run `cedr guard lock` to pin them.
-- Guard pins the scripts a hook names, not what those scripts call in turn, and not what `npm run`, `make` or `npx` start. An environment value is never pinned, only its name.
+- Guard pins the scripts a hook names, not what those scripts call in turn, not a script named after the command changes directory (`cd tools && ./check.sh`), and not what `npm run`, `make` or `npx` start. An environment value is never pinned, only its name.
 - Agents have other settings that run code, which Guard does not read as hooks: status line and credential helper commands, hooks in subagent or skill front matter, npm packages named in `opencode.json` or `.opencode/package.json`, and `.vscode/tasks.json`.
 - Verify reports legacy untyped skill pins as `CV006` warnings. An untyped hash can match a regular file and a link with the same target text. From the repo root, run `cedr guard lock` and review `git diff -- .cedr/guard.lock .cedr/surfaces/` before committing the new pins. Use `cedr guard verify --require-typed-pins` or the Action input `require-typed-pins: true` to require typed pins in CI.
 - URL paths remain in source identities. Put credentials in headers or environment variables, not URL paths. Re-lock and rotate any credentials previously written into lockfiles or their Git history.

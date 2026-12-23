@@ -98,7 +98,7 @@ Skill directories and the files in them are read only when their canonical path 
 | Grok | `.grok/hooks/*.json` (`hooks`) |
 | opencode | `.opencode/plugin/` and `.opencode/plugins/`: each `.js` or `.ts` file is one hook with the event `plugin` |
 
-An event's list holds hooks, or groups of hooks with a `matcher`; each hook is one entry. A script a hook runs is a repo file its command names, after a leading variable (`$CLAUDE_PROJECT_DIR/`, `${VAR}/`, `%VAR%\`) or `$(git rev-parse --show-toplevel)/` is taken as the root: a file with a script extension, or one in the place of a program. Files outside the root are never read. Findings name the agent, event and file, never the command.
+An event's list holds hooks, or groups of hooks with a `matcher`; each hook is one entry. A script a hook runs is a repo file its command names, after a leading variable (`$CLAUDE_PROJECT_DIR/`, `${VAR}/`, `%VAR%\`) or `$(git rev-parse --show-toplevel)/` is taken as the root, and any other relative path starts at the hook's `cwd` (default the root): a file with a script extension, or one in the place of a program. Files outside the root are never read. Findings name the agent, event and file, never the command.
 
 **Source resolution** for stdio servers:
 - `npx [-y] <pkg>[@<ver>]`, `pnpm dlx`, `bunx` give `npm:<pkg>@<ver>`; no version or a dist-tag (`latest`, `next`) is unpinned.

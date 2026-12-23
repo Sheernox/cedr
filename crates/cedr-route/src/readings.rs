@@ -97,6 +97,9 @@ pub struct Readings {
     pub models: HashMap<String, Vec<String>>,
     /// Harnesses this machine does not have, with their pool summary (docs/route.md, Machine checks).
     pub absent: HashMap<String, String>,
+    /// Targets taken to have room whatever their reading says, to ask what a pick would do once
+    /// they reset (`room`); never set on readings a real pick uses.
+    pub freed: std::collections::BTreeSet<String>,
     /// Each harness's models' effort options, by model id (docs/route.md, Model options).
     pub efforts: HashMap<String, HashMap<String, crate::t3::Effort>>,
     /// Each harness's models' option ids, by model id, for modes (docs/route.md, Modes).
