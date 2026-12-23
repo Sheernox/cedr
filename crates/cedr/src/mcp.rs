@@ -226,6 +226,17 @@ pub struct RepoArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct DoctorArgs {
+    /// Repository root, default current directory
+    path: Option<PathBuf>,
+    /// Check only these products
+    products: Option<Vec<crate::doctor::Product>>,
+    /// With products: also check what their uploads need (API key, organization, last push)
+    push: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(crate = "rmcp::schemars")]
 struct GuardLintArgs {
@@ -465,11 +476,21 @@ impl RouteServer {
         })
         .await
     }
-    #[tool(description = "Diagnose this machine and repository without changing them")]
-    async fn doctor(&self, Parameters(a): Parameters<RepoArgs>) -> CallToolResult {
+    #[tool(
+        description = "Diagnose this machine and repository without changing them: everything, or only the products named"
+    )]
+    async fn doctor(&self, Parameters(a): Parameters<DoctorArgs>) -> CallToolResult {
         blocking(move || {
+            let scope = crate::doctor::Scope {
+                products: a.products.unwrap_or_default(),
+                push: a.push.unwrap_or(false),
+            };
+            if scope.push && scope.products.is_empty() {
+                return Err(cedr_route::Error::Usage("push needs products".into()));
+            }
             Ok(crate::doctor::value(
                 &a.path.unwrap_or_else(|| PathBuf::from(".")),
+                &scope,
             ))
         })
         .await

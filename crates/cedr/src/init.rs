@@ -278,7 +278,11 @@ fn setup(
             }
             print_step(out, step)?;
         }
-        writeln!(out, "\nDoctor: {}", doctor::summary(&doctor::checks(root)))?;
+        writeln!(
+            out,
+            "\nDoctor: {}",
+            doctor::summary(&doctor::checks(root, &doctor::Scope::default()))
+        )?;
         writeln!(
             out,
             "Monitor: cedr monitor\nGuard lint: cedr guard lint\nSync: cedr sync init\nRoute: cedr route show review.code\nConnect an organization: https://cedr.dev/docs"

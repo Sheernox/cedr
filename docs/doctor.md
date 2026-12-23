@@ -1,8 +1,8 @@
 # cedr doctor: design contract
 
-`cedr doctor [PATH] [--format text|json]` checks everything cedr needs on this machine and in the repo at `PATH` (default `.`), so a person or their agent can see what is missing and how to fix it. It leaves configuration unchanged. Vendor CLI checks may write their own diagnostic logs. Cedr calls the network only once the key checks out: the key check itself, the latest release and the org rule version.
+`cedr doctor [PATH] [--product <name>,...] [--push] [--format text|json]` checks everything cedr needs on this machine and in the repo at `PATH` (default `.`), so a person or their agent can see what is missing and how to fix it. It leaves configuration unchanged. Vendor CLI checks may write their own diagnostic logs. Cedr calls the network only once the key checks out: the key check itself, the latest release and the org rule version.
 
-Each check is `{"id", "area", "state": "ok" | "warn" | "fail" | "skip", "message", "fix"}`, where `fix` is the command or step that resolves it (null when `ok`, or when a skipped check needs no action). Text output prints one line per check with its fix indented below, then `cedr: <n> ok, <m> warnings, <k> failures`.
+Each check is `{"id", "area", "state": "ok" | "warn" | "fail" | "skip", "message", "fix"}`, where `fix` is the command or step that resolves it (null when `ok`, or when a skipped check needs no action). Text output prints one line per check with its fix indented below, then `cedr: <n> ok, <m> warnings, <k> failures`, naming the failed checks in parentheses. JSON output is `{"checks": [...], "failed": ["<id>", ...]}`, where `failed` lists each failed check id once, so a script sees what caused exit 1.
 
 | ID | Area | Checks |
 |---|---|---|
@@ -32,7 +32,22 @@ Each check is `{"id", "area", "state": "ok" | "warn" | "fail" | "skip", "message
 | `compare.push` | compare | Whether results are sent automatically and to which org; skip without config or `[sync]`, or when `auto = false`; warn when the config is broken |
 | `compare.suite` | compare | One check per suite in `.cedr/compare/`: it plans, with `compare plan`'s warnings (skip when there is none) |
 
-Exit 0 when nothing fails (warnings allowed), 1 when any check fails, 2 on usage failure. `cedr mcp` offers it as the `doctor` tool.
+Exit 0 when nothing fails (warnings allowed), 1 when any check fails, 2 on usage failure. `cedr mcp` offers it as the `doctor` tool, with `path?`, `products?` and `push?`.
+
+## One product
+
+`--product` runs only the checks of the named products, comma-separated or repeated, so a setup blocker in one is not mixed with another's configuration:
+
+| Product | Checks | Added by `--push` |
+|---|---|---|
+| `route`, `council` | `route.*` | `route.sync` |
+| `guard` | `guard.lock` | |
+| `sync` | `sync.*` | whether newer org rules exist (`sync.rules`) |
+| `monitor` | `monitor.*` | `monitor.push`, `monitor.schedule` |
+| `compare` | `compare.*` | `compare.push` |
+| `mcp` | `mcp.<client>` | |
+
+Without `--push` these checks need no key and never contact the hosted app. `--push`, which needs `--product`, adds what every upload depends on, `key.present`, `key.valid` and `org.member`: there a missing key fails, and a missing organization warns, since `cedr guard push --org` can name one. `cli.version` runs only without `--product`.
 
 ## MCP registration
 

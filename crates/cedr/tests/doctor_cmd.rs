@@ -771,3 +771,70 @@ fn doctor_names_invalid_route_fields_and_skips_optional_push_scheduling() {
     fs::write(cfg.join("monitor.toml"), "org='org-fixture'\n").unwrap();
     assert_eq!(doctor_check(home.path(), "monitor.schedule").0, "warn");
 }
+#[test]
+fn one_product_leaves_out_the_others_and_push_adds_the_account() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    // A broken Monitor config must not fail a Guard check.
+    let config = home.path().join(".config/cedr");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("monitor.toml"), "unknown = true\n").unwrap();
+    let doctor = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cedr"))
+            .arg("doctor")
+            .arg(root.path())
+            .args(args)
+            .env_clear()
+            .env("CEDR_TELEMETRY", "0")
+            .env("CEDR_NO_AUTO_UPDATE", "1")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("PATH", "")
+            .output()
+            .unwrap()
+    };
+    let json = |args: &[&str]| {
+        let out = doctor(&[args, &["--format", "json"]].concat());
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let ids: Vec<String> = v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap().to_owned())
+            .collect();
+        (out.status.code(), ids, v["failed"].clone())
+    };
+    let (code, _, failed) = json(&[]);
+    assert_eq!(
+        (code, failed),
+        (Some(1), serde_json::json!(["monitor.config"]))
+    );
+    let (code, ids, failed) = json(&["--product", "guard"]);
+    assert_eq!((code, failed), (Some(0), serde_json::json!([])));
+    assert_eq!(ids, ["guard.lock"]);
+    let (code, ids, failed) = json(&["--product", "guard,compare", "--push"]);
+    assert_eq!(
+        (code, failed),
+        (Some(1), serde_json::json!(["key.present"]))
+    );
+    assert_eq!(
+        ids,
+        [
+            "key.present",
+            "key.valid",
+            "org.member",
+            "guard.lock",
+            "compare.budget",
+            "compare.push",
+            "compare.suite"
+        ]
+    );
+    let (_, ids, _) = json(&["--product", "monitor"]);
+    assert!(
+        !ids.iter()
+            .any(|id| id == "monitor.push" || id == "monitor.schedule")
+    );
+    let text = doctor(&["--product", "monitor"]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("1 failures (monitor.config)"));
+    assert_eq!(doctor(&["--push"]).status.code(), Some(2));
+}

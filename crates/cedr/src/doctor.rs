@@ -1,7 +1,7 @@
 //! Read-only diagnostics. No collectors, sync jobs or package servers are started.
 use cedr_route::config::{self, Sync};
 use cedr_route::machine::installed;
-use clap::Args as ClapArgs;
+use clap::{Args as ClapArgs, ValueEnum};
 use serde::Serialize;
 use serde_json::{Value, json};
 mod mcp;
@@ -16,10 +16,66 @@ pub struct Args {
     /// Repository root
     #[arg(default_value = ".")]
     path: PathBuf,
+    /// Check only these products
+    #[arg(long, value_enum, value_delimiter = ',')]
+    product: Vec<Product>,
+    /// Also check what the products' uploads need: API key, organization and last push
+    #[arg(long, requires = "product")]
+    push: bool,
     /// Text or JSON diagnostics
     #[arg(long,value_enum,default_value_t=crate::Format::Text)]
     format: crate::Format,
 }
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, ValueEnum, serde::Deserialize, rmcp::schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+#[schemars(crate = "rmcp::schemars")]
+pub enum Product {
+    Route,
+    Council,
+    Guard,
+    Sync,
+    Monitor,
+    Compare,
+    Mcp,
+}
+
+/// Which checks to run: everything, or some products and what they depend on (docs/doctor.md,
+/// One product).
+#[derive(Clone, Default)]
+pub struct Scope {
+    pub products: Vec<Product>,
+    pub push: bool,
+}
+
+/// Checks that matter only once a product sends to the hosted app.
+const HOSTED: [&str; 4] = [
+    "route.sync",
+    "monitor.push",
+    "monitor.schedule",
+    "compare.push",
+];
+
+impl Scope {
+    fn all(&self) -> bool {
+        self.products.is_empty()
+    }
+
+    fn has(&self, products: &[Product]) -> bool {
+        self.all() || products.iter().any(|p| self.products.contains(p))
+    }
+
+    fn account(&self) -> bool {
+        self.all() || self.push
+    }
+
+    /// Whether a check of a section that ran belongs in the answer.
+    fn keeps(&self, id: &str) -> bool {
+        self.account() || !HOSTED.contains(&id)
+    }
+}
+
 #[derive(Serialize)]
 pub struct Check {
     id: String,
@@ -137,11 +193,141 @@ fn grant_check(out: &mut Vec<Check>, loaded: &config::Loaded) {
 
 /// Doctor never fetches the price table: checks that price models (Compare's plan) use the table
 /// already loaded, else the embedded one.
-pub fn checks(root: &Path) -> Vec<Check> {
-    cedr_monitor::pricing::without_loading(|| checks_offline(root))
+pub fn checks(root: &Path, scope: &Scope) -> Vec<Check> {
+    cedr_monitor::pricing::without_loading(|| checks_offline(root, scope))
 }
 
-fn checks_offline(root: &Path) -> Vec<Check> {
+type Loaded = cedr_route::Result<config::Loaded>;
+type MonitorConfig = cedr_monitor::Result<cedr_monitor::config::Config>;
+
+fn checks_offline(root: &Path, scope: &Scope) -> Vec<Check> {
+    let routes = cedr_route::session::Session::config_only(None, root);
+    let monitor = cedr_monitor::config::Config::load();
+    let account = Account::load(&monitor, scope);
+    let mut out = vec![];
+    if scope.account() {
+        out.extend(account_checks(&account, scope));
+    }
+    if scope.all() {
+        out.push(version_check(&account));
+    }
+    if scope.has(&[Product::Route, Product::Council]) {
+        out.extend(route_checks(&routes));
+    }
+    if scope.has(&[Product::Mcp]) {
+        out.extend(mcp_checks(root));
+    }
+    if scope.has(&[Product::Monitor]) {
+        out.extend(monitor_checks(&monitor, &account));
+    }
+    if scope.has(&[Product::Sync]) {
+        out.extend(sync_checks(root, &account));
+    }
+    if scope.has(&[Product::Guard]) {
+        out.extend(guard_checks(root));
+    }
+    if scope.has(&[Product::Compare]) {
+        crate::compare::doctor_checks(root, |id, state, message, fix| {
+            add(&mut out, id, state, message, fix)
+        });
+    }
+    out.retain(|c| scope.keeps(&c.id));
+    out.sort_by_key(|c| {
+        ORDER
+            .iter()
+            .position(|id| *id == c.id || *id == c.area)
+            .unwrap_or(ORDER.len())
+    });
+    out
+}
+
+/// The key, organization and account behind every upload. `me` is the only request, and only when
+/// the account is in scope.
+struct Account {
+    org: Option<String>,
+    key: cedr_route::Result<String>,
+    no_key: bool,
+    settings: Sync,
+    me: Option<cedr_route::Result<Value>>,
+}
+
+impl Account {
+    fn load(monitor: &MonitorConfig, scope: &Scope) -> Account {
+        let machine = config::machine_path(None).and_then(|p| config::load_local(&p));
+        let org = monitor
+            .as_ref()
+            .ok()
+            .and_then(|c| c.org.clone())
+            .or_else(|| {
+                machine
+                    .as_ref()
+                    .ok()
+                    .and_then(|c| c.sync.as_ref().map(|s| s.org.clone()))
+            });
+        let key_path = config::xdg_dir("XDG_CONFIG_HOME", ".config").join("cedr/api-key");
+        let key = cedr_route::sync::api_key().and_then(|key| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if std::env::var("CEDR_API_KEY")
+                    .ok()
+                    .is_none_or(|s| s.trim().is_empty())
+                    && std::fs::metadata(&key_path)
+                        .is_ok_and(|m| m.permissions().mode() & 0o777 != 0o600)
+                {
+                    return Err(cedr_route::Error::Usage(
+                        "API key file requires mode 600".into(),
+                    ));
+                }
+            }
+            if key.is_empty() {
+                return Err(cedr_route::Error::Usage("API key is empty".into()));
+            }
+            Ok(key)
+        });
+        // No key at all is a failure only when something here needs the hosted app (an org for Monitor
+        // pushes or Route sync); a key that exists but is broken always is.
+        let no_key = std::env::var("CEDR_API_KEY")
+            .ok()
+            .is_none_or(|s| s.trim().is_empty())
+            && std::fs::symlink_metadata(&key_path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let settings = Sync {
+            org: org.clone().unwrap_or_default(),
+            routes: Default::default(),
+            url: monitor
+                .as_ref()
+                .ok()
+                .and_then(|c| c.url.clone())
+                .or_else(|| {
+                    machine
+                        .as_ref()
+                        .ok()
+                        .and_then(|c| c.sync.as_ref().and_then(|s| s.url.clone()))
+                }),
+            auto: false,
+        };
+        // Online diagnostics require a successful account check; offline tests omit a key or use a loopback API.
+        let me = key
+            .as_ref()
+            .ok()
+            .filter(|_| scope.account())
+            .map(|k| cedr_route::sync::get_me(&settings, k));
+        Account {
+            org,
+            key,
+            no_key,
+            settings,
+            me,
+        }
+    }
+
+    fn signed_in(&self) -> bool {
+        matches!(self.me, Some(Ok(_)))
+    }
+}
+
+fn version_check(account: &Account) -> Check {
     let mut out = vec![];
     add(
         &mut out,
@@ -153,9 +339,166 @@ fn checks_offline(root: &Path) -> Vec<Check> {
         ),
         "Compare cedr --version with the latest release",
     );
-    let routes = cedr_route::session::Session::config_only(None, root);
-    let machine = config::machine_path(None).and_then(|p| config::load_local(&p));
-    match &routes {
+    if account.signed_in()
+        && let Ok(release) = cedr_route::sync::doctor_release(&account.settings)
+    {
+        let tag = release["tag_name"].as_str().unwrap_or("");
+        let parts = |s: &str| {
+            s.trim_start_matches('v')
+                .split('.')
+                .map(str::parse::<u64>)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+        };
+        if let (Some(latest), Some(current)) = (parts(tag), parts(env!("CARGO_PKG_VERSION"))) {
+            let newer = latest > current;
+            if let Some(check) = out.iter_mut().find(|c| c.id == "cli.version") {
+                check.state = if newer { "warn" } else { "ok" }.into();
+                check.message = format!(
+                    "{}; latest {}",
+                    env!("CARGO_PKG_VERSION"),
+                    crate::common::clip(tag, 64)
+                );
+                check.fix = if newer {
+                    Some("Run cedr update".into())
+                } else {
+                    None
+                };
+            }
+        }
+    }
+    if let Some(error) = crate::update::last_error()
+        && let Some(check) = out.iter_mut().find(|c| c.id == "cli.version")
+    {
+        check.state = "warn".into();
+        check.message = format!(
+            "{}; the last automatic update failed: {error}",
+            check.message
+        );
+        check.fix = Some("Run cedr update".into());
+    }
+    out.remove(0)
+}
+
+fn account_checks(account: &Account, scope: &Scope) -> Vec<Check> {
+    let Account {
+        org,
+        key,
+        no_key,
+        me,
+        ..
+    } = account;
+    let no_key = *no_key;
+    let optional = no_key && org.is_none() && !scope.push;
+    let mut out = vec![];
+    let (state, message) = match key {
+        Ok(_) => ("ok", "API key configured".to_string()),
+        Err(_) if no_key && scope.push => ("fail", "no API key, which a push needs".to_string()),
+        Err(_) if optional => (
+            "skip",
+            "no API key; none needed without an org in monitor.toml or routes.toml [sync]"
+                .to_string(),
+        ),
+        Err(_) if no_key => (
+            "fail",
+            "no API key, but an organization is configured for the hosted app".to_string(),
+        ),
+        Err(e) => ("fail", format!("API key unusable: {e}")),
+    };
+    add(
+        &mut out,
+        "key.present",
+        state,
+        message,
+        if state == "skip" {
+            ""
+        } else {
+            "Set CEDR_API_KEY or save ~/.config/cedr/api-key with mode 600"
+        },
+    );
+    match me {
+        Some(Ok(v)) => {
+            let owner = v["user"]["name"]
+                .as_str()
+                .or(v["name"].as_str())
+                .unwrap_or("account owner");
+            add(
+                &mut out,
+                "key.valid",
+                "ok",
+                format!("key belongs to {}", crate::common::clip(owner, 128)),
+                "",
+            );
+            match org {
+                Some(id) => {
+                    let member = v["organizations"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|o| o["id"].as_str() == Some(id)));
+                    add(
+                        &mut out,
+                        "org.member",
+                        if member { "ok" } else { "fail" },
+                        if member {
+                            "organization membership confirmed"
+                        } else {
+                            "configured organization is absent from account memberships"
+                        },
+                        "Choose an organization listed in your account",
+                    );
+                }
+                None => add(
+                    &mut out,
+                    "org.member",
+                    if scope.push { "warn" } else { "skip" },
+                    "no organization configured",
+                    "Set org in monitor.toml or routes.toml [sync]",
+                ),
+            }
+        }
+        Some(Err(error)) => {
+            let rejected = error.to_string().contains("HTTP 4");
+            add(
+                &mut out,
+                "key.valid",
+                if rejected { "fail" } else { "skip" },
+                if rejected {
+                    "API key rejected"
+                } else {
+                    "key check unavailable offline"
+                },
+                "Check connectivity and the API key",
+            );
+            add(
+                &mut out,
+                "org.member",
+                "skip",
+                "account unavailable",
+                "Verify the API key first",
+            );
+        }
+        None => {
+            add(
+                &mut out,
+                "key.valid",
+                "skip",
+                "no key",
+                if optional { "" } else { "Configure an API key" },
+            );
+            add(
+                &mut out,
+                "org.member",
+                "skip",
+                "no key",
+                if optional { "" } else { "Configure an API key" },
+            );
+        }
+    }
+    out
+}
+
+fn route_checks(routes: &Loaded) -> Vec<Check> {
+    let mut out = vec![];
+    match routes {
         Ok(loaded) => {
             let c = &loaded.config;
             grant_check(&mut out, loaded);
@@ -376,212 +719,6 @@ fn checks_offline(root: &Path) -> Vec<Check> {
             );
         }
     }
-    let monitor = cedr_monitor::config::Config::load();
-    let org = monitor
-        .as_ref()
-        .ok()
-        .and_then(|c| c.org.clone())
-        .or_else(|| {
-            machine
-                .as_ref()
-                .ok()
-                .and_then(|c| c.sync.as_ref().map(|s| s.org.clone()))
-        });
-    let key_path = config::xdg_dir("XDG_CONFIG_HOME", ".config").join("cedr/api-key");
-    let key = cedr_route::sync::api_key().and_then(|key| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if std::env::var("CEDR_API_KEY")
-                .ok()
-                .is_none_or(|s| s.trim().is_empty())
-                && std::fs::metadata(&key_path)
-                    .is_ok_and(|m| m.permissions().mode() & 0o777 != 0o600)
-            {
-                return Err(cedr_route::Error::Usage(
-                    "API key file requires mode 600".into(),
-                ));
-            }
-        }
-        if key.is_empty() {
-            return Err(cedr_route::Error::Usage("API key is empty".into()));
-        }
-        Ok(key)
-    });
-    // No key at all is a failure only when something here needs the hosted app (an org for Monitor
-    // pushes or Route sync); a key that exists but is broken always is.
-    let no_key = std::env::var("CEDR_API_KEY")
-        .ok()
-        .is_none_or(|s| s.trim().is_empty())
-        && std::fs::symlink_metadata(&key_path)
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-    let (state, message) = match &key {
-        Ok(_) => ("ok", "API key configured".to_string()),
-        Err(_) if no_key && org.is_none() => (
-            "skip",
-            "no API key; none needed without an org in monitor.toml or routes.toml [sync]"
-                .to_string(),
-        ),
-        Err(_) if no_key => (
-            "fail",
-            "no API key, but an organization is configured for the hosted app".to_string(),
-        ),
-        Err(e) => ("fail", format!("API key unusable: {e}")),
-    };
-    add(
-        &mut out,
-        "key.present",
-        state,
-        message,
-        if state == "skip" {
-            ""
-        } else {
-            "Set CEDR_API_KEY or save ~/.config/cedr/api-key with mode 600"
-        },
-    );
-    let settings = Sync {
-        org: org.clone().unwrap_or_default(),
-        routes: Default::default(),
-        url: monitor
-            .as_ref()
-            .ok()
-            .and_then(|c| c.url.clone())
-            .or_else(|| {
-                machine
-                    .as_ref()
-                    .ok()
-                    .and_then(|c| c.sync.as_ref().and_then(|s| s.url.clone()))
-            }),
-        auto: false,
-    };
-    // Online diagnostics require a successful account check; offline tests omit a key or use a loopback API.
-    let me = key
-        .as_ref()
-        .ok()
-        .map(|k| cedr_route::sync::get_me(&settings, k));
-    match &me {
-        Some(Ok(v)) => {
-            let owner = v["user"]["name"]
-                .as_str()
-                .or(v["name"].as_str())
-                .unwrap_or("account owner");
-            add(
-                &mut out,
-                "key.valid",
-                "ok",
-                format!("key belongs to {}", crate::common::clip(owner, 128)),
-                "",
-            );
-            match &org {
-                Some(id) => {
-                    let member = v["organizations"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|o| o["id"].as_str() == Some(id)));
-                    add(
-                        &mut out,
-                        "org.member",
-                        if member { "ok" } else { "fail" },
-                        if member {
-                            "organization membership confirmed"
-                        } else {
-                            "configured organization is absent from account memberships"
-                        },
-                        "Choose an organization listed in your account",
-                    );
-                }
-                None => add(
-                    &mut out,
-                    "org.member",
-                    "skip",
-                    "no organization configured",
-                    "Set org in monitor.toml or routes.toml [sync]",
-                ),
-            }
-        }
-        Some(Err(error)) => {
-            let rejected = error.to_string().contains("HTTP 4");
-            add(
-                &mut out,
-                "key.valid",
-                if rejected { "fail" } else { "skip" },
-                if rejected {
-                    "API key rejected"
-                } else {
-                    "key check unavailable offline"
-                },
-                "Check connectivity and the API key",
-            );
-            add(
-                &mut out,
-                "org.member",
-                "skip",
-                "account unavailable",
-                "Verify the API key first",
-            );
-        }
-        None => {
-            add(
-                &mut out,
-                "key.valid",
-                "skip",
-                "no key",
-                if no_key && org.is_none() {
-                    ""
-                } else {
-                    "Configure an API key"
-                },
-            );
-            add(
-                &mut out,
-                "org.member",
-                "skip",
-                "no key",
-                if no_key && org.is_none() {
-                    ""
-                } else {
-                    "Configure an API key"
-                },
-            );
-        }
-    }
-    if matches!(me, Some(Ok(_)))
-        && let Ok(release) = cedr_route::sync::doctor_release(&settings)
-    {
-        let tag = release["tag_name"].as_str().unwrap_or("");
-        let parts = |s: &str| {
-            s.trim_start_matches('v')
-                .split('.')
-                .map(str::parse::<u64>)
-                .collect::<Result<Vec<_>, _>>()
-                .ok()
-        };
-        if let (Some(latest), Some(current)) = (parts(tag), parts(env!("CARGO_PKG_VERSION"))) {
-            let newer = latest > current;
-            if let Some(check) = out.iter_mut().find(|c| c.id == "cli.version") {
-                check.state = if newer { "warn" } else { "ok" }.into();
-                check.message = format!(
-                    "{}; latest {}",
-                    env!("CARGO_PKG_VERSION"),
-                    crate::common::clip(tag, 64)
-                );
-                check.fix = if newer {
-                    Some("Run cedr update".into())
-                } else {
-                    None
-                };
-            }
-        }
-    }
-    if let Some(error) = crate::update::last_error()
-        && let Some(check) = out.iter_mut().find(|c| c.id == "cli.version")
-    {
-        check.state = "warn".into();
-        check.message = format!(
-            "{}; the last automatic update failed: {error}",
-            check.message
-        );
-        check.fix = Some("Run cedr update".into());
-    }
     let home = PathBuf::from(
         std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
@@ -607,6 +744,11 @@ fn checks_offline(root: &Path) -> Vec<Check> {
         },
         "Run cedr route sync",
     );
+    out
+}
+
+fn mcp_checks(root: &Path) -> Vec<Check> {
+    let mut out = vec![];
     for &agent in MCP_AGENTS {
         let (state, message, fix) = match agent.registration(root) {
             McpRegistration::Absent => ("skip", "harness absent".into(), String::new()),
@@ -632,6 +774,12 @@ fn checks_offline(root: &Path) -> Vec<Check> {
             &fix,
         );
     }
+    out
+}
+
+fn monitor_checks(monitor: &MonitorConfig, account: &Account) -> Vec<Check> {
+    let Account { org, settings, .. } = account;
+    let mut out = vec![];
     add(
         &mut out,
         "monitor.config",
@@ -644,7 +792,7 @@ fn checks_offline(root: &Path) -> Vec<Check> {
         "Repair ~/.config/cedr/monitor.toml",
     );
     let snapshot = cedr_monitor::store::Store::source_snapshot(&cedr_monitor::store::path()).ok();
-    if let Ok(config) = &monitor {
+    if let Ok(config) = monitor {
         for harness in cedr_monitor::HARNESSES {
             let present = match cedr_monitor::sources::present(harness, config) {
                 Ok(present) => present,
@@ -771,6 +919,16 @@ fn checks_offline(root: &Path) -> Vec<Check> {
             "Run cedr monitor schedule"
         },
     );
+    let (state, message, fix) = crate::prices::doctor_status();
+    add(&mut out, "monitor.prices", state, message, fix);
+    out
+}
+
+fn sync_checks(root: &Path, account: &Account) -> Vec<Check> {
+    let Account {
+        org, key, settings, ..
+    } = account;
+    let mut out = vec![];
     let repo = root.ancestors().any(|p| p.join(".git").exists()) || root.join(".cedr").exists();
     let config = cedr_sync::load_config(root);
     add(
@@ -828,10 +986,10 @@ fn checks_offline(root: &Path) -> Vec<Check> {
     match cedr_sync::org::load(root) {
         Ok(Some(v)) => {
             let current = v["version"].as_u64().unwrap_or(0);
-            let remote = if matches!(me, Some(Ok(_))) && org.is_some() {
+            let remote = if account.signed_in() && org.is_some() {
                 key.as_ref()
                     .ok()
-                    .map(|k| cedr_route::sync::get_sync_rules(&settings, k))
+                    .map(|k| cedr_route::sync::get_sync_rules(settings, k))
             } else {
                 None
             };
@@ -881,6 +1039,11 @@ fn checks_offline(root: &Path) -> Vec<Check> {
             "Run cedr sync pull",
         ),
     }
+    out
+}
+
+fn guard_checks(root: &Path) -> Vec<Check> {
+    let mut out = vec![];
     if root.join(".cedr/guard.lock").is_file() {
         match cedr_core::verify::verify(root) {
             Ok(v) => add(
@@ -913,53 +1076,63 @@ fn checks_offline(root: &Path) -> Vec<Check> {
             "Run cedr guard lock",
         );
     }
-    let (state, message, fix) = crate::prices::doctor_status();
-    add(&mut out, "monitor.prices", state, message, fix);
-    crate::compare::doctor_checks(root, |id, state, message, fix| {
-        add(&mut out, id, state, message, fix)
-    });
-    let order = [
-        "cli.version",
-        "key.present",
-        "key.valid",
-        "org.member",
-        "route.config",
-        "route.readers",
-        "route.orchestrator",
-        "route.targets",
-        "route.grants",
-        "route.statusline",
-        "route.sync",
-        "mcp",
-        "monitor.config",
-        "monitor.sources",
-        "monitor.push",
-        "monitor.schedule",
-        "monitor.prices",
-        "sync.config",
-        "sync.check",
-        "sync.shadowed",
-        "sync.rules",
-        "guard.lock",
-        "compare.budget",
-        "compare.push",
-        "compare.suite",
-    ];
-    out.sort_by_key(|c| {
-        order
-            .iter()
-            .position(|id| *id == c.id || *id == c.area)
-            .unwrap_or(order.len())
-    });
     out
 }
-pub fn value(root: &Path) -> Value {
-    json!({"checks":checks(root)})
+
+const ORDER: [&str; 25] = [
+    "cli.version",
+    "key.present",
+    "key.valid",
+    "org.member",
+    "route.config",
+    "route.readers",
+    "route.orchestrator",
+    "route.targets",
+    "route.grants",
+    "route.statusline",
+    "route.sync",
+    "mcp",
+    "monitor.config",
+    "monitor.sources",
+    "monitor.push",
+    "monitor.schedule",
+    "monitor.prices",
+    "sync.config",
+    "sync.check",
+    "sync.shadowed",
+    "sync.rules",
+    "guard.lock",
+    "compare.budget",
+    "compare.push",
+    "compare.suite",
+];
+
+/// The checks that failed, once each: `monitor.sources` and `compare.suite` repeat.
+fn failed(checks: &[Check]) -> Vec<&str> {
+    let mut ids: Vec<&str> = checks
+        .iter()
+        .filter(|c| c.state == "fail")
+        .map(|c| c.id.as_str())
+        .collect();
+    ids.dedup();
+    ids
+}
+fn report(checks: &[Check]) -> Value {
+    json!({"checks": checks, "failed": failed(checks)})
+}
+pub fn value(root: &Path, scope: &Scope) -> Value {
+    report(&checks(root, scope))
 }
 pub fn summary(checks: &[Check]) -> String {
     let count = |state| checks.iter().filter(|c| c.state == state).count();
+    let failed = failed(checks);
+    let names = if failed.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", failed.join(", "))
+    };
     format!(
-        "{} ok, {} warnings, {} failures",
+        "{} ok, {} warnings, {} failures{names}",
         count("ok"),
         count("warn"),
         count("fail"),
@@ -970,7 +1143,11 @@ pub fn run(args: Args) -> Result<ExitCode, String> {
     if !args.path.is_dir() {
         return Err("doctor: repository path must be a directory".into());
     }
-    let checks = checks(&args.path);
+    let scope = Scope {
+        products: args.product,
+        push: args.push,
+    };
+    let checks = checks(&args.path, &scope);
     let failures = checks.iter().filter(|c| c.state == "fail").count();
     crate::telemetry::count("doctor_fail", failures);
     crate::telemetry::count(
@@ -978,7 +1155,7 @@ pub fn run(args: Args) -> Result<ExitCode, String> {
         checks.iter().filter(|c| c.state == "warn").count(),
     );
     match args.format {
-        crate::Format::Json => println!("{}", json!({"checks":checks})),
+        crate::Format::Json => println!("{}", report(&checks)),
         crate::Format::Text => {
             for c in &checks {
                 println!("{} {}: {}", c.state, c.id, c.message);

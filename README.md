@@ -262,7 +262,7 @@ A suite is code: its `setup` and `test` commands run with your permissions, so r
 
 | Command | What it does |
 | --- | --- |
-| `cedr doctor` | Diagnose account setup, Route, MCP, Monitor, Sync, Guard and Compare; `--format json` for agents. Failures exit 1; warnings alone exit 0 |
+| `cedr doctor` | Diagnose account setup, Route, MCP, Monitor, Sync, Guard and Compare, or one with `--product guard`; `--format json` for agents. Failures exit 1; warnings alone exit 0 |
 | `cedr mcp` | Serve the Route, Council, Sync, Monitor, Compare, Bench and Doctor tools over MCP on stdio |
 | `cedr update` | Install the latest release now; `--check` only reports, `--auto off` stops the daily update |
 | `cedr telemetry status\|off\|on` | Show or change whether cedr sends anonymous usage data |
