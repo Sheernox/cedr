@@ -331,7 +331,7 @@ fn burn(newest_first: &[Value]) -> Option<f64> {
         oldest = (at, percent);
     }
     let seconds = newest.0 - oldest.0;
-    (seconds >= 300).then(|| (newest.1 - oldest.1) * 3600.0 / seconds as f64)
+    (seconds >= 300).then_some((newest.1 - oldest.1) * 3600.0 / seconds as f64)
 }
 
 /// Harness and window ids can come from a feed, so only plain characters reach a terminal or a

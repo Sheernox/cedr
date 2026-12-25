@@ -6,7 +6,7 @@ Every release of the `cedr` CLI, newest first. The GitHub release notes for a ve
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.24.0.png" alt="cedr v0.24.0: on and off" width="770">
 
-**v0.24.0** · 5 changes from 1 contributor
+**v0.24.0** · 6 changes from 1 contributor
 
 ### Highlights
 **`cedr switch council off` turns a whole product off.** Route, Council, Compare and Bench each have a switch for this machine, and an organization can switch the same ones off for all of its machines. Agents are told the product is off and carry on without it, with no change to your routes or instructions. `cedr switch` shows what is off and where. See [docs/switches.md](docs/switches.md).
@@ -36,6 +36,7 @@ Every release of the `cedr` CLI, newest first. The GitHub release notes for a ve
 * feat: switch products off and share accounts by size, use or reset
 * fix(route): keep side by side picks from failing on the switches file
 * chore(release): product switches and account balancing in cedr 0.24.0
+* style(monitor): satisfy the clippy in rust 1.101
 
 **Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.23.0...v0.24.0
 </details>
