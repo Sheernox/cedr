@@ -17,6 +17,7 @@ mod route;
 mod route_init;
 mod settings;
 mod status;
+mod switch;
 mod sync;
 mod sync_hook;
 mod telemetry;
@@ -127,6 +128,8 @@ enum Command {
     Init(init::Args),
     /// Summarize local plan limits, spend, pending verdicts and repository checks
     Status(status::Args),
+    /// Turn Route, Council, Compare or Bench on or off on this machine, or show what is off
+    Switch(switch::Args),
     /// Compile and check shared agent configuration
     Sync(sync::Args),
     /// Diagnose the local machine and repository without changing them
@@ -358,6 +361,7 @@ fn dispatch(command: Command) -> ExitCode {
         Command::Mcp { config } => mcp::serve(config)
             .map(|()| ExitCode::SUCCESS)
             .map_err(|e| format!("mcp: {e}")),
+        Command::Switch(args) => switch::run(args),
         Command::Sync(args) => sync::run(args),
         Command::Init(args) => init::run(args),
         Command::Status(args) => status::run(args),

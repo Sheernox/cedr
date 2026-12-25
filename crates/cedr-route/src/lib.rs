@@ -18,6 +18,7 @@ pub mod readings;
 pub mod room;
 pub mod session;
 pub mod starter;
+pub mod switches;
 pub mod sync;
 pub mod t3;
 

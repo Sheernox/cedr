@@ -7,10 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::accounts::Inputs;
-use crate::config::{Candidate, Config, Grant, LimitRow, Preview, Route, Strategy};
+use crate::config::{Candidate, Config, Grant, LimitRow, Preview, Route, Strategy, WeighBy};
 use crate::error::{Error, Result};
 use crate::pool::{Pool, State, pool, pool_with, resolve, round_pct, versions};
 use crate::readings::Readings;
+use crate::switches::Product;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,6 +29,15 @@ impl Size {
             Size::Small => "small",
             Size::Medium => "medium",
             Size::Large => "large",
+        }
+    }
+
+    /// What a pick of this size counts under `weigh_by = "size"` (docs/route.md, Accounts).
+    pub fn units(self) -> u32 {
+        match self {
+            Size::Small => 1,
+            Size::Medium => 3,
+            Size::Large => 9,
         }
     }
 
@@ -73,6 +83,34 @@ pub struct Delegate {
     pub t3: T3Target,
 }
 
+/// How one account group shares its work (docs/route.md, Accounts).
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupView {
+    pub group: String,
+    pub strategy: &'static str,
+    pub weigh_by: &'static str,
+    pub weigh_over: String,
+    pub accounts: Vec<AccountView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountView {
+    pub harness: String,
+    pub paused: bool,
+    pub state: State,
+    #[serde(rename = "use")]
+    pub usage: Option<f64>,
+    /// Percent points left before the plan's nearest stop.
+    pub room: Option<f64>,
+    pub resets_at: Option<String>,
+    pub priority: i64,
+    pub weight: i64,
+    /// Its weight as a percent of the group's plans that are not paused.
+    pub share_pct: i64,
+    /// What `weighted` has counted for it on this machine, in picks or size units.
+    pub picks: u32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Pick {
     pub stop: bool,
@@ -89,6 +127,8 @@ pub struct Pick {
     pub delegates: Vec<Delegate>,
     pub skipped: Vec<String>,
     pub reason: Option<String>,
+    /// The product a person switched off, which is why there is no delegate (docs/switches.md).
+    pub off: Option<Product>,
     /// A cascade route's judge and escalation; none when the work is kept.
     pub cascade: Option<Cascade>,
     /// Stale evaluation and failed readings sources, so an orchestrator sees them too.
@@ -377,6 +417,7 @@ impl Context<'_> {
             delegates: Vec::new(),
             skipped: Vec::new(),
             reason: None,
+            off: None,
             run: route
                 .judge
                 .as_ref()
@@ -387,13 +428,16 @@ impl Context<'_> {
             warnings: self.warnings.to_vec(),
             council: route.council,
         };
-        if !route.enabled {
+        let off = self.config.switched_off(route);
+        if off.is_some() || !route.enabled {
             // Switching a route off must not let an orchestrator without its grants keep the work.
             result.stop = self.orchestrator_lacks(route);
+            result.off = off.as_ref().map(|(product, _)| *product);
+            let why = off.map_or_else(|| "disabled".to_string(), |(_, why)| why);
             result.reason = Some(if result.stop {
-                "disabled; the orchestrator lacks the grants this work needs".into()
+                format!("{why}; the orchestrator lacks the grants this work needs")
             } else {
-                "disabled".into()
+                why
             });
             result.run = None;
             return Ok(result);
@@ -560,7 +604,7 @@ impl Context<'_> {
                 Some(h) => (h, " (affinity)".to_string()),
                 None if members.len() < 2 || strategy == Strategy::Balanced => continue,
                 None => (
-                    self.by_strategy(options, &members, strategy, inputs),
+                    self.by_strategy(options, &members, group, strategy, inputs),
                     format!(" ({} {group})", strategy.as_str()),
                 ),
             };
@@ -576,6 +620,7 @@ impl Context<'_> {
         &self,
         options: &[Choice<'c>],
         members: &[&'c str],
+        group: &str,
         strategy: Strategy,
         inputs: &Inputs,
     ) -> &'c str {
@@ -587,7 +632,7 @@ impl Context<'_> {
                 .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
                 .expect("a member has a choice")
         };
-        let ready: Vec<&str> = members
+        let ready: Vec<&'c str> = members
             .iter()
             .copied()
             .filter(|h| {
@@ -610,6 +655,34 @@ impl Context<'_> {
             return by_rank(members);
         }
         let priority = |h: &str| self.config.harnesses.get(h).map_or(0, |h| h.priority);
+        let weight = |h: &str| {
+            self.config
+                .harnesses
+                .get(h)
+                .map_or(1.0, |h| h.weight as f64)
+        };
+        // The pool of the harness's best ranked candidate, which is the one a pick would take.
+        let pool_of = |h: &str| {
+            &options
+                .iter()
+                .filter(|o| o.harness == h && o.pool.state == State::Ready)
+                .min_by(|a, b| a.rank().1.total_cmp(&b.rank().1))
+                .expect("a ready member has a ready choice")
+                .pool
+        };
+        let lowest = |score: &dyn Fn(&str) -> f64| {
+            let least = ready
+                .iter()
+                .map(|h| score(h))
+                .min_by(f64::total_cmp)
+                .expect("ready is not empty");
+            let tied: Vec<&'c str> = ready
+                .iter()
+                .copied()
+                .filter(|h| score(h) == least)
+                .collect();
+            by_rank(&tied)
+        };
         match strategy {
             Strategy::Balanced => by_rank(&ready),
             Strategy::FillFirst => ready
@@ -623,23 +696,88 @@ impl Context<'_> {
                 .min_by_key(|h| inputs.last_pick(h))
                 .expect("ready is not empty"),
             Strategy::Weighted => {
-                let share = |h: &str| {
-                    let weight = self.config.harnesses.get(h).map_or(1, |h| h.weight);
-                    inputs.picks_in_day(h, self.now) as f64 / weight as f64
-                };
-                let lowest = ready
-                    .iter()
-                    .map(|h| share(h))
-                    .min_by(f64::total_cmp)
-                    .expect("ready is not empty");
-                let tied: Vec<&str> = ready
-                    .iter()
-                    .copied()
-                    .filter(|h| share(h) == lowest)
-                    .collect();
-                by_rank(&tied)
+                let over = self.config.weigh_over(group).duration();
+                let weigh_by = self.config.weigh_by(group);
+                lowest(&|h| {
+                    let done = match weigh_by {
+                        WeighBy::Picks => f64::from(inputs.picks_over(h, self.now, over, |_| 1)),
+                        WeighBy::Size => {
+                            f64::from(inputs.picks_over(h, self.now, over, Size::units))
+                        }
+                        // An API key has no plan to use up, so it comes after every plan.
+                        WeighBy::Use => pool_of(h).usage.unwrap_or(f64::INFINITY),
+                    };
+                    done / weight(h)
+                })
             }
+            Strategy::Headroom => {
+                lowest(&|h| -pool_of(h).room.map_or(f64::NEG_INFINITY, |r| r * weight(h)))
+            }
+            Strategy::SoonestReset => lowest(&|h| {
+                pool_of(h)
+                    .resets_at
+                    .map_or(f64::INFINITY, |at| at.timestamp() as f64)
+            }),
         }
+    }
+
+    /// Each account group with two or more plans, or only `only`, as its strategy sees it now.
+    pub fn account_groups(&self, only: Option<&str>) -> Result<Vec<GroupView>> {
+        let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for h in self.config.harnesses.keys() {
+            groups.entry(self.config.group_of(h)).or_default().push(h);
+        }
+        if let Some(name) = only.filter(|g| !groups.contains_key(g)) {
+            return Err(Error::Usage(format!("unknown account group {name:?}")));
+        }
+        let empty = Inputs::default();
+        let inputs = self.accounts.unwrap_or(&empty);
+        Ok(groups
+            .into_iter()
+            .filter(|(g, members)| only.map_or(members.len() > 1, |o| o == *g))
+            .map(|(group, members)| {
+                let (by, over) = (self.config.weigh_by(group), self.config.weigh_over(group));
+                let units = |s: Size| if by == WeighBy::Size { s.units() } else { 1 };
+                let weight = |h: &str| self.config.harnesses[h].weight;
+                // A paused plan takes no share, so the others split what it would have had.
+                let total: i64 = members
+                    .iter()
+                    .filter(|h| !self.config.paused(h))
+                    .map(|h| weight(h))
+                    .sum();
+                GroupView {
+                    group: group.to_string(),
+                    strategy: self.config.strategy_of(group).as_str(),
+                    weigh_by: by.as_str(),
+                    weigh_over: over.to_string(),
+                    accounts: members
+                        .into_iter()
+                        .map(|h| {
+                            let p = pool(h, "", self.readings, self.config, self.now);
+                            let paused = self.config.paused(h);
+                            AccountView {
+                                harness: h.to_string(),
+                                paused,
+                                state: p.state,
+                                usage: p.usage,
+                                room: p.room,
+                                resets_at: p
+                                    .resets_at
+                                    .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+                                priority: self.config.harnesses[h].priority,
+                                weight: weight(h),
+                                share_pct: if paused {
+                                    0
+                                } else {
+                                    round_pct(weight(h) as f64 * 100.0 / total as f64)
+                                },
+                                picks: inputs.picks_over(h, self.now, over.duration(), units),
+                            }
+                        })
+                        .collect(),
+                }
+            })
+            .collect())
     }
 
     /// A tag for a model the user named: no routing decision, but the same record of pool state.
@@ -689,6 +827,7 @@ impl Context<'_> {
             delegates: vec![delegate],
             skipped: Vec::new(),
             reason: None,
+            off: None,
             run: None,
             judges: None,
             escalates: None,

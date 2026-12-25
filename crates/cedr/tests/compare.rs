@@ -1296,7 +1296,17 @@ impl CompareApi {
         );
     }
 
+    /// Stores a switches answer still in date, so these servers see only results.
+    fn seed_switches(&self, repo: &Repo) {
+        let state = repo.dir.path().join("state/cedr");
+        fs::create_dir_all(&state).unwrap();
+        let asked = chrono::Utc::now().to_rfc3339();
+        let answer = serde_json::json!({"org": "acme", "url": self.url, "off": [], "asked": asked});
+        fs::write(state.join("org-switches.json"), answer.to_string()).unwrap();
+    }
+
     fn config(&self, repo: &Repo, extra: &str) -> String {
+        self.seed_switches(repo);
         repo.machine_routes(&format!(
             "version=1\n[sync]\norg='acme'\nurl={:?}\n{extra}\n",
             self.url
@@ -1560,6 +1570,7 @@ fn automatic_sending_respects_opt_outs_and_silent_unconfigured_states() {
     repo.program("agent", AGENT);
     let suite = repo.suite(&command_suite(1));
     let api = CompareApi::new();
+    api.seed_switches(&repo);
     let config = repo.dir.path().join("config/cedr/routes.toml");
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     let cases = [

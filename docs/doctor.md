@@ -7,6 +7,7 @@ Each check is `{"id", "area", "state": "ok" | "warn" | "fail" | "skip", "message
 | ID | Area | Checks |
 |---|---|---|
 | `cli.version` | cli | The running version, and whether a newer release is listed at `https://api.github.com/repos/Sheernox/cedr/releases/latest` (warn when older; skip offline) |
+| `cli.switches` | cli | The products switched off here or, by the last answer, for the organization ([switches.md](switches.md)); fail when the settings file is broken |
 | `key.present` | account | `$CEDR_API_KEY` or `~/.config/cedr/api-key` exists, and the file is mode 600 and not empty. No key at all is a skip unless an org is configured (monitor config or the user routes file's `[sync]`), when it fails; a key file with the wrong mode, unreadable or empty always fails |
 | `key.valid` | account | `GET /me` with the key answers 200; names the key's owner, never the key |
 | `org.member` | account | The configured org (monitor config, then `[sync] org`) is one the key's owner belongs to (`GET /me` lists them) |
@@ -47,7 +48,7 @@ Exit 0 when nothing fails (warnings allowed), 1 when any check fails, 2 on usage
 | `compare` | `compare.*` | `compare.push` |
 | `mcp` | `mcp.<client>` | |
 
-Without `--push` these checks need no key and never contact the hosted app. `--push`, which needs `--product`, adds what every upload depends on, `key.present`, `key.valid` and `org.member`: there a missing key fails, and a missing organization warns, since `cedr guard push --org` can name one. `cli.version` runs only without `--product`.
+Without `--push` these checks need no key and never contact the hosted app. `--push`, which needs `--product`, adds what every upload depends on, `key.present`, `key.valid` and `org.member`: there a missing key fails, and a missing organization warns, since `cedr guard push --org` can name one. `cli.version` and `cli.switches` run only without `--product`.
 
 ## MCP registration
 

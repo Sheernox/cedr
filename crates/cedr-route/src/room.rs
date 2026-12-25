@@ -63,7 +63,7 @@ impl Context<'_> {
         if room.ready {
             return Ok(room);
         }
-        if route.enabled {
+        if route.enabled && pick.off.is_none() {
             for c in route
                 .candidates
                 .iter()

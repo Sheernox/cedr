@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::machine::{self, Stale};
 use crate::pick::Context;
 use crate::readings::{self, Origin, Readings, Served, SourceReport, SourceResult};
+use crate::switches;
 
 pub struct Session {
     pub loaded: Loaded,
@@ -41,9 +42,13 @@ impl Session {
     }
 
     pub fn open(config: Option<&Path>, cwd: &Path, overrides: Overrides) -> Result<Session> {
-        let loaded = Self::config_only(config, cwd)?;
+        let mut loaded = Self::config_only(config, cwd)?;
         let now = Utc::now();
         let mut warnings = loaded.warnings.clone();
+        let (switches, unread) =
+            switches::load(loaded.config.sync.as_ref(), switches::Ask::WhenDue)?;
+        loaded.config.switches = switches;
+        warnings.extend(unread);
         let mut readings = match &overrides.readings {
             Some(doc) => {
                 let mut r = Readings::default();

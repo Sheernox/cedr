@@ -1,5 +1,5 @@
-//! Edits a `routes.toml` in place for `cedr route thresholds`, `add`, `remove`, `enable` and
-//! `disable` (docs/route.md, Editing). Works on the document, not the parsed config, so comments and
+//! Edits a `routes.toml` in place for `cedr route thresholds`, `accounts`, `add`, `remove`, `enable`
+//! and `disable` (docs/route.md, Editing). Works on the document, not the parsed config, so comments and
 //! layout survive; every result is validated as a config before it is written.
 
 use std::io::Write;
@@ -365,6 +365,81 @@ fn replace(holder: &mut dyn TableLike, key: &str, mut item: Item) {
         *new.decor_mut() = was.decor().clone();
     }
     *old = item;
+}
+
+/// What `cedr route accounts` changes: how a group's accounts share work (docs/route.md, Accounts).
+#[derive(Clone, Copy)]
+pub struct AccountsEdit<'a> {
+    /// None sets the default in `[accounts]`.
+    pub group: Option<&'a str>,
+    pub strategy: Option<&'a str>,
+    pub weigh_by: Option<&'a str>,
+    pub weigh_over: Option<&'a str>,
+    pub weights: &'a [(String, i64)],
+    pub priorities: &'a [(String, i64)],
+}
+
+impl AccountsEdit<'_> {
+    fn keys(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("strategy", self.strategy),
+            ("weigh_by", self.weigh_by),
+            ("weigh_over", self.weigh_over),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| Some((k, v?)))
+    }
+
+    fn numbers(&self) -> impl Iterator<Item = (&'static str, &(String, i64))> {
+        let weights = self.weights.iter().map(|w| ("weight", w));
+        weights.chain(self.priorities.iter().map(|p| ("priority", p)))
+    }
+
+    /// The change in words, or none when nothing was asked.
+    pub fn describe(&self) -> Option<String> {
+        let mut parts: Vec<String> = self.keys().map(|(k, v)| format!("{k} {v}")).collect();
+        if !parts.is_empty() {
+            parts.insert(0, self.group.unwrap_or("accounts").to_string());
+        }
+        parts.extend(self.numbers().map(|(k, (h, n))| format!("{h} {k} {n}")));
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+}
+
+pub fn set_accounts(text: &str, edit: &AccountsEdit) -> Result<String> {
+    let mut doc = document(text)?;
+    for (key, set) in edit.keys() {
+        let mut holder = child(doc.as_item_mut(), "accounts")?;
+        if let Some(group) = edit.group {
+            holder = child(child(holder, "groups")?, group)?;
+        }
+        let table = holder.as_table_like_mut().expect("child is a table");
+        replace(table, key, value(set));
+    }
+    for (key, (harness, n)) in edit.numbers() {
+        let table = entry(&mut doc, "harnesses", harness, "harness")?
+            .as_table_like_mut()
+            .ok_or_else(|| unknown("harness", harness))?;
+        replace(table, key, value(*n));
+    }
+    Ok(doc.to_string())
+}
+
+/// The table under `key`, made when missing. One holding only other tables stays without a header.
+fn child<'a>(parent: &'a mut Item, key: &str) -> Result<&'a mut Item> {
+    let table = parent
+        .as_table_like_mut()
+        .ok_or_else(|| Error::Usage(format!("{key}: its parent is not a table")))?;
+    if !table.contains_key(key) {
+        let mut made = Table::new();
+        made.set_implicit(true);
+        table.insert(key, Item::Table(made));
+    }
+    let item = table.get_mut(key).expect("just inserted");
+    if !item.is_table_like() {
+        return Err(Error::Usage(format!("{key} is not a table")));
+    }
+    Ok(item)
 }
 
 pub fn set_enabled(text: &str, route: &str, on: bool) -> Result<String> {
@@ -1062,6 +1137,54 @@ out = 90 # reserve for interactive work
                 .unwrap()
                 .contains("enabled = false")
         );
+    }
+
+    #[test]
+    fn account_edits_reach_the_default_a_group_and_each_plan_keeping_comments() {
+        let text = "version = 1\n[harnesses.claude]\nweight = 2 # bigger\n[harnesses.claude-b]\naccount = \"claude\"\n";
+        let none = AccountsEdit {
+            group: None,
+            strategy: None,
+            weigh_by: None,
+            weigh_over: None,
+            weights: &[],
+            priorities: &[],
+        };
+        assert_eq!(none.describe(), None);
+        let weights = [("claude".to_string(), 7), ("claude-b".to_string(), 3)];
+        let edit = AccountsEdit {
+            group: Some("claude"),
+            strategy: Some("weighted"),
+            weigh_by: Some("size"),
+            weights: &weights,
+            ..none
+        };
+        assert_eq!(
+            edit.describe().unwrap(),
+            "claude strategy weighted weigh_by size claude weight 7 claude-b weight 3"
+        );
+        let new = set_accounts(text, &edit).unwrap();
+        assert!(new.contains("weight = 7 # bigger"), "{new}");
+        assert!(!new.contains("[accounts]\n"), "{new}");
+        let c = check(&new);
+        assert_eq!(c.strategy_of("claude").as_str(), "weighted");
+        assert_eq!(c.weigh_by("claude").as_str(), "size");
+        assert_eq!(c.harnesses["claude-b"].weight, 3);
+
+        let default = AccountsEdit {
+            strategy: Some("headroom"),
+            ..none
+        };
+        let both = check(&set_accounts(&new, &default).unwrap());
+        assert_eq!(both.accounts.strategy.as_str(), "headroom");
+        assert_eq!(both.strategy_of("claude").as_str(), "weighted");
+
+        let missing = [("grok".to_string(), 1)];
+        let edit = AccountsEdit {
+            weights: &missing,
+            ..none
+        };
+        assert!(set_accounts(text, &edit).is_err());
     }
 
     #[test]

@@ -197,6 +197,35 @@ pub fn checks(root: &Path, scope: &Scope) -> Vec<Check> {
     cedr_monitor::pricing::without_loading(|| checks_offline(root, scope))
 }
 
+/// What is switched off, from what this machine already knows: doctor asks the app only what its
+/// contract lists.
+fn switches_check() -> Check {
+    use cedr_route::switches::{Ask, Product};
+    let mut out = Vec::new();
+    match crate::switch::current(Ask::Never) {
+        Ok(s) => {
+            let off: Vec<_> = Product::ALL
+                .into_iter()
+                .filter_map(|p| s.reason(p))
+                .collect();
+            let message = if off.is_empty() {
+                "every product is switched on".into()
+            } else {
+                off.join("; ")
+            };
+            add(&mut out, "cli.switches", "ok", message, "");
+        }
+        Err(e) => add(
+            &mut out,
+            "cli.switches",
+            "fail",
+            e,
+            "Fix the file; until then picks, councils and runs refuse to start",
+        ),
+    }
+    out.remove(0)
+}
+
 type Loaded = cedr_route::Result<config::Loaded>;
 type MonitorConfig = cedr_monitor::Result<cedr_monitor::config::Config>;
 
@@ -210,6 +239,7 @@ fn checks_offline(root: &Path, scope: &Scope) -> Vec<Check> {
     }
     if scope.all() {
         out.push(version_check(&account));
+        out.push(switches_check());
     }
     if scope.has(&[Product::Route, Product::Council]) {
         out.extend(route_checks(&routes));
@@ -1079,8 +1109,9 @@ fn guard_checks(root: &Path) -> Vec<Check> {
     out
 }
 
-const ORDER: [&str; 25] = [
+const ORDER: [&str; 26] = [
     "cli.version",
+    "cli.switches",
     "key.present",
     "key.valid",
     "org.member",

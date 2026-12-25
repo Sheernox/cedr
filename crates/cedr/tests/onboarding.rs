@@ -294,7 +294,7 @@ fn status_uses_null_for_absent_sources_and_writes_no_configuration() {
     assert!(out.status.success(), "{:?}", out);
     assert_eq!(
         serde_json::from_str::<Value>(&stdout(&out)).unwrap(),
-        serde_json::json!({"limits": null, "spend": null, "pendingPicks": null, "sync": null, "guard": null})
+        serde_json::json!({"off": [], "limits": null, "spend": null, "pendingPicks": null, "sync": null, "guard": null})
     );
     assert!(!s.dir.path().join("config").exists());
     assert!(!s.dir.path().join("cache").exists());

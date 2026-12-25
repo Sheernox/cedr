@@ -60,18 +60,20 @@ mode_options = { ultracode = { ultracode = true } }   # optional: target options
 account = "claude"        # optional: the account group it belongs to; default its own id (see Accounts)
 enabled = true            # false pauses it: every pick and council skips it as `<harness>=paused`
 priority = 0              # higher is used first under fill-first; any integer, default 0
-weight = 1                # share under weighted, 1 to 1000; default 1
+weight = 1                # share under weighted, plan size under headroom, 1 to 1000; default 1
 exclude_models = []       # families or ids this account never takes: skipped as `<harness>=excluded`
 
 [harnesses.claude.thresholds]         # optional: any [thresholds] key, for this plan
 weekly_conserve = 70
 
 [accounts]                # optional: how a group's accounts are chosen between (see Accounts)
-strategy = "balanced"     # balanced (default) | fill-first | round-robin | weighted
+strategy = "balanced"     # balanced (default) | fill-first | round-robin | weighted | headroom | soonest-reset
+weigh_by = "picks"        # what weighted counts: picks (default) | size | use
+weigh_over = "24h"        # how far back weighted counts picks, 1m to 720h; default 24h
 cooldown = "0"            # how long an account rests after a pick passes it in `avoid`: "15m", "2h"; "0" is off
 affinity = "0"            # how long one session's picks stay on the account they started on; "0" is off
 
-[accounts.groups.claude]  # optional, one per group: overrides `strategy` for that group
+[accounts.groups.claude]  # optional, one per group: overrides `strategy`, `weigh_by` and `weigh_over` for that group
 strategy = "fill-first"
 
 [model_windows.seven_day_fable]       # a window that applies only to some models
@@ -145,7 +147,7 @@ weekly_out = 98
 - A `claude-statusline` source's `config_dir` must be an absolute path. Like every readings source, it comes only from a machine's own file: shared routes refuse `[[readings]]`, and a repository's are ignored.
 - `requires` (on a route or a candidate) and `[machine] grants` take grant names from the list in Grants; any other name fails validation, as do an empty `requires`, `requires` on `self`, and `requires` on a judge route. `grants` keys follow `skip`: an undefined harness is a warning. `grant_options` keys are grant names; each value is a table of option ids to string values.
 
-- `account` names a defined harness, so several plans of one vendor (each its own harness, with its own `t3` instance) can share a group; `priority` must be an integer, `weight` 1 to 1000, and `exclude_models` names no empty entry. A name in `exclude_models` matches a candidate's model as written in the target, its resolved id, or a family the id belongs to (`opus` for `claude-opus-5-5`). A `[accounts.groups.<group>]` must be the group of some harness. `cooldown` and `affinity` are `0` or a whole number with `m` or `h` (`15m`, `2h`). All of these are allowed in shared routes, since none runs anything or names a path.
+- `account` names a defined harness, so several plans of one vendor (each its own harness, with its own `t3` instance) can share a group; `priority` must be an integer, `weight` 1 to 1000, and `exclude_models` names no empty entry. A name in `exclude_models` matches a candidate's model as written in the target, its resolved id, or a family the id belongs to (`opus` for `claude-opus-5-5`). A `[accounts.groups.<group>]` must be the group of some harness. `cooldown` and `affinity` are `0` or a whole number with `m` or `h` (`15m`, `2h`), and `weigh_over` is one from `1m` to `720h`. All of these are allowed in shared routes, since none runs anything or names a path.
 
 ## Thresholds
 
@@ -323,7 +325,7 @@ A family's newest offered version is in preview when `[evaluation] models` is no
 
 `pick(route, size, avoid)` walks the tiers in order:
 
-1. A disabled route keeps the work (`disabled`), unless the route's `requires` names a grant the orchestrator lacks: then the pick stops (see Grants) with reason `disabled; the orchestrator lacks the grants this work needs`. A `self` tier ends the walk, unless the route's `requires` stops it.
+1. A route whose product is switched off keeps the work, with that as the reason ([switches.md](switches.md)). So does a disabled route (`disabled`), unless the route's `requires` names a grant the orchestrator lacks: then the pick stops (see Grants) with that reason followed by `; the orchestrator lacks the grants this work needs`. A `self` tier ends the walk, unless the route's `requires` stops it.
 2. A candidate whose `sizes` leaves out this size is not part of this pick, and counts for nothing below. Each other candidate: skipped as `<harness>=avoided` when avoided, `=paused` when its harness is paused, `=cooling` while it rests (see Accounts), `=ungranted:<grant>` when its harness lacks a grant it requires, `=unresolved` when its model does not resolve, `=excluded` when the harness lists the model in `exclude_models`, `=<state>` when not eligible. Eligible: ready always; conserve for `conserve_sizes`; unknown for `unknown_sizes`; out and absent never.
 3. Council routes take eligible regular members, then fill vacancies with configured spares, with reason `council` (see [council.md](council.md)). Paused, cooling and excluded members are skipped like any other; strategies and affinity do not apply.
 4. Otherwise eligible candidates whose harnesses share an account group are narrowed to one harness per group (see Accounts), and then the tier's candidates are ranked: ready plans, then API keys (so plan headroom is used before per-token spend), then plans whose state is unknown, then conserving ones; within each, the lowest use wins (unknown use last). Reason: `fallback:<skipped,...>` when anything was skipped so far; `balanced:<winner use>` plus `<<other>=<use>,...` when the tier has more than one candidate; else `primary`. Use shows as `N%`, `?` when unknown, or `key` for an API key.
@@ -353,7 +355,17 @@ Several plans of one vendor are separate harnesses, and a tier already balances 
 | `balanced` | No narrowing: every account competes on use, as before (default) |
 | `fill-first` | The ready account with the highest `priority`; a tie goes to the earlier candidate in the route |
 | `round-robin` | The ready account picked least recently in this machine's history, one never picked first |
-| `weighted` | The ready account with the fewest picks per `weight` over the last 24 hours of this machine's history; a tie goes to the better ranked |
+| `weighted` | The ready account with the least work per `weight`, counted as below; a tie goes to the better ranked |
+| `headroom` | The ready account with the most room: percent points left before its nearest stop, times `weight`. Set `weight` to the plan's size (20 for a plan 20 times the base one), so half of a large plan counts for more than most of a small one |
+| `soonest-reset` | The ready account whose weekly window resets first, so its room is used before it is lost. A plan without a weekly window goes by its session window, and one without a reset time comes last |
+
+**Weighing.** `weigh_by` says what `weighted` holds against each account's `weight`; weights of 70 and 30 aim for a 70/30 split of it:
+
+- `picks`: picks on this machine in the last `weigh_over`, each counting one.
+- `size`: the same picks by work size, where small counts 1, medium 3 and large 9.
+- `use`: the plan's own use now, as `balanced` reads it. Every machine and app on the account shares that figure, so the split holds across machines, and `weigh_over` does not apply.
+
+`cedr route accounts` shows each group of two or more plans: its strategy and weighing, and each plan's state, weight, share of the total weight, priority, counted picks and reset. JSON: `[{"group", "strategy", "weigh_by", "weigh_over", "accounts": [{"harness", "paused", "state", "use", "room", "resets_at", "priority", "weight", "share_pct", "picks"}]}]`, where `room` is the percent points before the nearest stop, `use`, `room` and `resets_at` are null when unknown, and a paused plan has a `share_pct` of 0. With `--strategy`, `--weigh-by` or `--weigh-over` it sets those keys for `--group`, or in `[accounts]` without one; `--weight` and `--priority` (`<harness>=<n>`, repeatable) set a plan's. These are edits like those in Editing.
 
 Grants are checked first: a group narrows only among accounts that hold every grant the work requires, so neither a strategy nor a session binding sends gated work to an account without the access. When no account in the group is ready, every strategy keeps the best ranked. Each strategy applies to a group with two or more eligible harnesses; a narrowing that chose among them appends ` (<strategy> <group>)` to the reason, such as `balanced:12% (fill-first claude)`. The group's `[accounts.groups.<group>] strategy` wins over `[accounts] strategy`. Pick history counts every recorded pick of the harness, whatever its route.
 
@@ -385,7 +397,7 @@ The destination is `--config PATH` or the user file, regardless of repository co
 
 ## Editing
 
-`thresholds`, `add`, `remove`, `enable` and `disable` edit the `routes.toml` in use, keeping its comments, layout and file mode, and print `<path>: <change> (rules <old> -> <new>)`. The result must validate before anything is written, so a refused edit leaves the file as it was; a refused edit exits 2, and so does any unknown route, harness, key or candidate.
+`thresholds`, `accounts`, `add`, `remove`, `enable` and `disable` edit the `routes.toml` in use, keeping its comments, layout and file mode, and print `<path>: <change> (rules <old> -> <new>)`. The result must validate before anything is written, so a refused edit leaves the file as it was; a refused edit exits 2, and so does any unknown route, harness, key or candidate.
 
 - `--set` takes a number, or for `conserve_sizes` and `unknown_sizes` a comma-separated list of sizes (empty for none). `--unset` falls back to the next layer. Without `--harness` or `--route` the layer is `[thresholds]`.
 - `add` puts a new candidate before a final `self`, or last; `--at N` is a 1-based position, and moves an existing one; past the end, it stops before a final `self`, since nothing after `self` can be picked. On an existing candidate only the options given change. A `[[routes.<id>.candidates]]` list is rewritten as an inline array, dropping its comments.
@@ -433,6 +445,7 @@ All take `--config PATH`; picks also take `--readings`, `--models`, `--no-record
 | `cedr route show <route> [--readings F] [--models F] [--format text\|json]` | What the route would pick at each size right now, and each candidate's model, state, sizes taken and thresholds; records nothing |
 | `cedr route models [--readings F] [--models F] [--format text\|json]` | The model ids each harness offers, for use in targets |
 | `cedr route thresholds [--harness H] [--route R] [--set KEY=VALUE]... [--unset KEY]... [--format text\|json]` | Without `--set` or `--unset`, print the thresholds for that scope and which layer each comes from; with them, edit that layer (see Editing) |
+| `cedr route accounts [--group G] [--strategy S] [--weigh-by B] [--weigh-over T] [--weight H=N]... [--priority H=N]... [--format text\|json]` | How each group's plans share work; with options, change it (see Accounts) |
 | `cedr route add <route> <target> [--effort E] [--tier N] [--sizes S,S] [--modes M,M] [--at N]` | Add a candidate, or update the one with that target (see Editing) |
 | `cedr route remove <route> <target>` | Remove a candidate |
 | `cedr route enable <route>`, `cedr route disable <route>` | Turn a route on or off |
@@ -457,10 +470,12 @@ JSON output of a pick:
  "delegates": [{"id": "p-1a2b3c4d5e6f", "target": "codex/gpt-6.1-sol", "harness": "codex", "model": "gpt-6.1-sol",
    "effort": "high", "state": "ready", "reason": "primary", "preview": false, "summary": "codex w4%", "tag": "[route ...]",
    "prefix": "", "t3": {"providerInstanceId": "codex", "model": "gpt-6.1-sol", "options": {"reasoningEffort": "high"}}}],
- "skipped": [], "reason": null, "stop": false, "cascade": null, "warnings": []}
+ "skipped": [], "reason": null, "off": null, "stop": false, "cascade": null, "warnings": []}
 ```
 
 Each delegate also has `"requires"` (its candidate's list, empty when unset) and `"modes"` (the modes it takes, see Modes), and its `t3.options` carries those modes' `mode_options` and any `grant_options` (see Grants). `stop` is true only for the stop in Grants, where `reason` says why and `delegates` is empty.
+
+`off` names the product a person switched off, `route` or `council`, when that is why there is no delegate ([switches.md](switches.md)), and is null otherwise.
 
 `cascade` is `{"judge": "<route>", "escalate": "<route>" | null}` on a cascade route (null escalate: the orchestrator takes escalated work) and null otherwise, including when the work is kept.
 
@@ -503,6 +518,7 @@ Sync destinations and machine settings come from `--config`, `$CEDR_ROUTES`, or 
 `cedr route sync` talks to the cedr.dev app API (`[sync] url`, default `https://api.cedr.dev/v1`; plain `http://` only for `localhost` during development) with a personal API key from `$CEDR_API_KEY` or the file `$XDG_CONFIG_HOME/cedr/api-key` (refused unless mode 600). The key never appears in output, history or errors. `[sync] org` names the organization; the key's owner must be a member.
 
 - **Push**: history records not yet sent, in order, in batches of at most 500: `POST /route/history` with `{"org": "<slug>", "machine": "m-...", "records": [<history lines>]}`. Council records go with them, including non-null `scores` and spare assignments in `spares`; `stalled` is written only when true. `rounds` is null for unlimited; pick records optionally carry `spare_for`. These fields contain numbers and member names, never files, lines or claims. `machine` is the id in the machine snapshot below, so the app can show council results per machine; it is left out when the id cannot be read or made, and the records still sync. The reply `{"accepted": n, "skipped": n}` counts records stored and records refused (a verdict on a pick the org does not have, a malformed record, a record type the app does not know). The byte offset reached is kept in `$XDG_STATE_HOME/cedr/route-sync.json` per org and URL, and advances only after a batch is accepted, so a failed push is retried from the same record. Picks are stored once per id; a verdict replaces the pick's earlier verdict when its `at` is newer.
+- **Switches**: `GET /switches?org=<slug>` reads which products the organization has switched off ([switches.md](switches.md)). Unless `--push-only`, a sync asks each time.
 - Sync requests send `User-Agent: cedr/<version>`, so the app can leave out keys an older version cannot read.
 - **Pull**: `GET /route/routes?org=<slug>` returns `{"org", "routes", "rules", "updatedAt", "updatedBy"}`, where `routes` is a `routes.toml` text; 404 means the org has no shared routes, and 403 with the error `plan_required` that its plan does not include them; both remove any local copy, so a pick never follows routes the org no longer shares, and neither is a failure. Any other 403 (`not_a_member`, a refused key) is a failure and keeps the copy. The text is validated, refused if it has `[[readings]]`, `[sync]` or `[machine]` (a shared file must never make members' machines run a command or fetch a URL, and what a machine has is for that machine to say), and written to `$XDG_CONFIG_HOME/cedr/org-routes/<slug>.toml`.
 - **Machine snapshot**: after the pull (skipped with `--pull-only`), `PUT /route/machine` with this machine's current view, built from the routes in use and fresh readings without recording anything:

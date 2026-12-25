@@ -20,6 +20,8 @@ pub struct Args {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// Products switched off, each with where (docs/switches.md).
+    off: Vec<Value>,
     limits: Option<Vec<Value>>,
     spend: Option<Spend>,
     pending_picks: Option<Vec<PendingPick>>,
@@ -165,7 +167,18 @@ pub fn snapshot(path: &Path) -> Result<Snapshot, String> {
     } else {
         None
     };
+    let switches = crate::switch::current(cedr_route::switches::Ask::Never)?;
+    let off = cedr_route::switches::Product::ALL
+        .into_iter()
+        .filter(|p| switches.is_off(*p))
+        .map(|p| {
+            let mut row = crate::switch::row(&switches, p);
+            row["reason"] = switches.reason(p).into();
+            row
+        })
+        .collect();
     Ok(Snapshot {
+        off,
         limits,
         spend,
         pending_picks,
@@ -180,6 +193,9 @@ fn exists(path: &Path) -> Result<bool, String> {
 }
 
 fn print(snapshot: Snapshot) {
+    for row in &snapshot.off {
+        println!("{}", row["reason"].as_str().unwrap_or_default());
+    }
     if let Some(limits) = snapshot.limits {
         println!("Plan limits (last recorded)");
         for row in limits {

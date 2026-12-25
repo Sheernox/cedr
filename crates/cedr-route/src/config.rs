@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{Error, Result, io_err, parse_err, toml_err};
 use crate::pick::Size;
 use crate::pool::State;
+use crate::switches::{Product, Switches};
 
 pub const CONFIG_VERSION: i64 = 1;
 
@@ -37,6 +38,10 @@ pub struct Config {
     pub sync: Option<Sync>,
     #[serde(default)]
     pub machine: Option<Machine>,
+    /// Products switched off as a whole (docs/switches.md). Never a key of this file: a session
+    /// fills it in, so a repository's or an organization's routes cannot set it.
+    #[serde(skip)]
+    pub switches: Switches,
 }
 
 /// What this machine has, whatever the routes assume (docs/route.md, Machine checks). Local only.
@@ -362,7 +367,7 @@ pub struct Harness {
     /// Higher is used first under `fill-first`.
     #[serde(default)]
     pub priority: i64,
-    /// Share under `weighted`, 1 to 1000.
+    /// Share under `weighted`, plan size under `headroom`, 1 to 1000.
     #[serde(default = "one")]
     pub weight: i64,
     /// Model families or ids this account never takes.
@@ -414,6 +419,10 @@ pub enum Strategy {
     FillFirst,
     RoundRobin,
     Weighted,
+    /// The most room before the plan's stop, times its `weight`.
+    Headroom,
+    /// The weekly window that resets first, so its room is used before it is lost.
+    SoonestReset,
 }
 
 impl Strategy {
@@ -423,9 +432,37 @@ impl Strategy {
             Strategy::FillFirst => "fill-first",
             Strategy::RoundRobin => "round-robin",
             Strategy::Weighted => "weighted",
+            Strategy::Headroom => "headroom",
+            Strategy::SoonestReset => "soonest-reset",
         }
     }
 }
+
+/// What `weighted` measures against each account's `weight`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WeighBy {
+    /// Picks on this machine, each counting one.
+    #[default]
+    Picks,
+    /// Picks on this machine, counted by work size.
+    Size,
+    /// The plan's own use, which every machine sharing the account reads alike.
+    Use,
+}
+
+impl WeighBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WeighBy::Picks => "picks",
+            WeighBy::Size => "size",
+            WeighBy::Use => "use",
+        }
+    }
+}
+
+/// The longest look back at this machine's picks: 30 days.
+const MAX_WEIGH_HOURS: i64 = 720;
 
 /// A length of time in `[accounts]`: `0` (off) or whole minutes or hours such as `15m` or `2h`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -475,6 +512,16 @@ impl<'de> Deserialize<'de> for Span {
     }
 }
 
+impl std::fmt::Display for Span {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.0, self.1) {
+            (0, _) => f.write_str("0"),
+            (n, SpanUnit::Minutes) => write!(f, "{n}m"),
+            (n, SpanUnit::Hours) => write!(f, "{n}h"),
+        }
+    }
+}
+
 /// `[accounts]`: how a vendor's several plans share its work.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -487,6 +534,10 @@ pub struct Accounts {
     /// How long one session's picks stay on the account they started on; off by default.
     #[serde(default)]
     pub affinity: Span,
+    /// What `weighted` counts; `picks` when unset.
+    pub weigh_by: Option<WeighBy>,
+    /// How far back `weighted` counts picks; 24 hours when unset.
+    pub weigh_over: Option<Span>,
     #[serde(default)]
     pub groups: BTreeMap<String, AccountGroup>,
 }
@@ -495,6 +546,8 @@ pub struct Accounts {
 #[serde(deny_unknown_fields)]
 pub struct AccountGroup {
     pub strategy: Option<Strategy>,
+    pub weigh_by: Option<WeighBy>,
+    pub weigh_over: Option<Span>,
 }
 
 /// The built-in readers a harness can name as its usage source.
@@ -853,6 +906,27 @@ impl Config {
             .unwrap_or(self.accounts.strategy)
     }
 
+    pub fn weigh_by(&self, group: &str) -> WeighBy {
+        let own = self.accounts.groups.get(group).and_then(|g| g.weigh_by);
+        own.or(self.accounts.weigh_by).unwrap_or_default()
+    }
+
+    pub fn weigh_over(&self, group: &str) -> Span {
+        let own = self.accounts.groups.get(group).and_then(|g| g.weigh_over);
+        own.or(self.accounts.weigh_over)
+            .unwrap_or(Span(24, SpanUnit::Hours))
+    }
+
+    /// Why a route keeps its work whatever the plans say: its product is switched off.
+    pub fn switched_off(&self, route: &Route) -> Option<(Product, String)> {
+        let product = if route.council {
+            Product::Council
+        } else {
+            Product::Route
+        };
+        self.switches.reason(product).map(|why| (product, why))
+    }
+
     /// Whether a pick reads this machine's pick history (round-robin and weighted groups).
     pub fn uses_history(&self) -> bool {
         let counted = |s| matches!(s, Strategy::RoundRobin | Strategy::Weighted);
@@ -1154,6 +1228,19 @@ impl Config {
                         "harnesses.{id}.command {command:?} must be a program name or an absolute path, without arguments"
                     ));
                 }
+            }
+        }
+        let spans = std::iter::once(("accounts".to_string(), self.accounts.weigh_over)).chain(
+            self.accounts
+                .groups
+                .iter()
+                .map(|(id, g)| (format!("accounts.groups.{id}"), g.weigh_over)),
+        );
+        for (label, span) in spans {
+            if span.is_some_and(|s| s.is_off() || s.duration().num_hours() > MAX_WEIGH_HOURS) {
+                return Err(format!(
+                    "{label}.weigh_over must be between 1m and {MAX_WEIGH_HOURS}h"
+                ));
             }
         }
         for group in self.accounts.groups.keys() {

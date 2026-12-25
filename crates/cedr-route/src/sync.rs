@@ -701,6 +701,51 @@ pub fn get_compare_budget(sync: &Sync, key: &str) -> Result<Option<f64>> {
     }
 }
 
+/// The products the organization has switched off (docs/switches.md). None from an app without the
+/// endpoint, and for someone no longer in the organization, whose switches must not outlive that.
+pub fn get_switches(sync: &Sync, key: &str, timeout: Duration) -> Result<Option<Vec<String>>> {
+    let mut url = reqwest::Url::parse(&format!("{}/switches", sync.url()))
+        .map_err(|_| sync_err("switches", "invalid API URL"))?;
+    url.query_pairs_mut().append_pair("org", &sync.org);
+    let response = client(sync.url())?
+        .get(url)
+        .timeout(timeout)
+        .bearer_auth(key)
+        .send()
+        .map_err(|e| sync_err("switches", request_error(e)))?;
+    let status = response.status();
+    if status.as_u16() == 404 {
+        return Ok(None);
+    }
+    if status.as_u16() == 403 {
+        let body = read_limited(response, 4096).unwrap_or_default();
+        let reply = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+        return match reply["error"].as_str() {
+            Some("not_a_member") => Ok(None),
+            _ => Err(sync_err("switches", format!("HTTP {status}"))),
+        };
+    }
+    if !status.is_success() {
+        return Err(reply_error("switches", response, key));
+    }
+    let reply: Value = read_limited(response, 64 * 1024)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| sync_err("switches", "invalid JSON response"))?;
+    if reply["org"] != sync.org.as_str() {
+        return Err(sync_err("switches", "organization mismatch"));
+    }
+    reply["off"]
+        .as_array()
+        .and_then(|off| {
+            off.iter()
+                .map(|p| p.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+        .map(Some)
+        .ok_or_else(|| sync_err("switches", "off must list product names"))
+}
+
 /// Reads organization rules using the same key, client and URL rules as Route.
 pub fn get_sync_rules(sync: &Sync, key: &str) -> Result<SyncRules> {
     let mut url = reqwest::Url::parse(&format!("{}/sync/rules", sync.url()))

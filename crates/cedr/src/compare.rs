@@ -199,6 +199,8 @@ pub fn run(command: CompareCommand) -> Result<ExitCode, String> {
             pick,
             format,
         } => {
+            cedr_route::switches::check_run(cedr_route::switches::Product::Compare)
+                .map_err(|e| e.to_string())?;
             settings::Settings::load().check_compare_budget_rename()?;
             if let Some(name) = repo.as_deref() {
                 common::repo_name(Some(name), Path::new(""))?;

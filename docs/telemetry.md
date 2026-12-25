@@ -30,6 +30,7 @@ cedr sends anonymous usage events to cedr.dev so the team can see how many peopl
 | `auto_update` | `true` | See [update.md](update.md) |
 | `compare_budget_usd` | absent | Compare's cap; see [compare.md](compare.md) |
 | `bench_stop_usd` | absent | Optional Bench spending stop; see [bench.md](bench.md) |
+| `[switches]` | absent | Products switched off on this machine; see [switches.md](switches.md), which also says what stops when this file cannot be read |
 
 ## Events
 

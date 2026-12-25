@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, xdg_dir};
 use crate::error::{Error, Result, io_err, parse_err};
-use crate::pick::Pick;
+use crate::pick::{Pick, Size};
 
 /// The longest a session key can be, so a key never needs more than a line of state.
 pub const MAX_SESSION_KEY: usize = 128;
@@ -109,7 +109,7 @@ fn lock(path: &Path) -> Result<std::fs::File> {
 pub struct Inputs {
     pub(crate) cooling: BTreeMap<String, DateTime<Utc>>,
     bindings: BTreeMap<String, BTreeMap<String, (String, DateTime<Utc>)>>,
-    picks: Vec<(DateTime<Utc>, String)>,
+    picks: Vec<(DateTime<Utc>, String, Size)>,
 }
 
 impl Inputs {
@@ -153,6 +153,12 @@ impl Inputs {
         Ok(inputs)
     }
 
+    /// Reads the pick history whatever the strategy, to show what a counting one would see.
+    pub fn read_picks(&mut self, history: &Path) -> Result<()> {
+        self.picks = crate::history::pick_times(history)?;
+        Ok(())
+    }
+
     /// When the harness's rest ends, if it is resting at `now`.
     pub fn cooling_until(&self, harness: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         self.cooling.get(harness).copied().filter(|t| *t > now)
@@ -171,18 +177,25 @@ impl Inputs {
         self.picks
             .iter()
             .enumerate()
-            .filter(|(_, (_, h))| h == harness)
-            .map(|(i, (at, _))| (*at, i))
+            .filter(|(_, (_, h, _))| h == harness)
+            .map(|(i, (at, ..))| (*at, i))
             .max()
     }
 
-    /// Picks of the harness in the 24 hours before `now`.
-    pub fn picks_in_day(&self, harness: &str, now: DateTime<Utc>) -> usize {
-        let since = now - Duration::hours(24);
+    /// Picks of the harness in the `over` before `now`, each counting what `units` gives its size.
+    pub fn picks_over(
+        &self,
+        harness: &str,
+        now: DateTime<Utc>,
+        over: Duration,
+        units: impl Fn(Size) -> u32,
+    ) -> u32 {
+        let since = now - over;
         self.picks
             .iter()
-            .filter(|(at, h)| h == harness && *at > since && *at <= now)
-            .count()
+            .filter(|(at, h, _)| h == harness && *at > since && *at <= now)
+            .map(|(_, _, size)| units(*size))
+            .sum()
     }
 }
 
@@ -263,7 +276,7 @@ mod tests {
     use super::*;
     use crate::config::{Grant, Strategy};
     use crate::history;
-    use crate::pick::{Context, Size};
+    use crate::pick::Context;
     use crate::readings::Readings;
     use serde_json::json;
 
@@ -415,8 +428,9 @@ candidates = [
     fn round_robin_takes_the_account_picked_least_recently() {
         let c = config("[accounts]\nstrategy = \"round-robin\"", "", "", "");
         let r = readings(&c, [10.0, 10.0, 10.0, 0.0]);
-        let picked = |harness: &str, ago: i64| (now() - minutes(ago), harness.to_string());
-        let inputs = |picks: Vec<(DateTime<Utc>, String)>| Inputs {
+        let picked =
+            |harness: &str, ago: i64| (now() - minutes(ago), harness.to_string(), Size::Medium);
+        let inputs = |picks: Vec<(DateTime<Utc>, String, Size)>| Inputs {
             picks,
             ..Inputs::default()
         };
@@ -447,7 +461,7 @@ candidates = [
         let same = now() - minutes(1);
         let inputs = Inputs {
             picks: ["claude-b", "claude", "claude-c"]
-                .map(|h| (same, h.to_string()))
+                .map(|h| (same, h.to_string(), Size::Medium))
                 .to_vec(),
             ..Inputs::default()
         };
@@ -481,7 +495,8 @@ candidates = [
             "weight = 1",
         );
         let r = readings(&c, [10.0, 10.0, 10.0, 0.0]);
-        let at = |harness: &str, ago: i64| (now() - minutes(ago), harness.to_string());
+        let at =
+            |harness: &str, ago: i64| (now() - minutes(ago), harness.to_string(), Size::Medium);
         let mut picks = vec![at("claude", 60), at("claude", 61)];
         picks.extend((0..3).map(|i| at("claude-b", 70 + i)));
         picks.extend([at("claude-c", 80), at("claude-c", 81)]);
@@ -502,6 +517,104 @@ candidates = [
         let r = readings(&c, [30.0, 20.0, 10.0, 0.0]);
         let p = pick_with(&c, &r, Some(&Inputs::default()), "r", Size::Medium, None);
         assert_eq!(chosen(&p), ("claude-c", "balanced:10% (weighted claude)"));
+    }
+
+    #[test]
+    fn weigh_by_and_weigh_over_change_what_weighted_counts() {
+        let at = |harness: &str, ago: i64, size: Size| (now() - minutes(ago), harness.into(), size);
+        // claude took three small tasks, claude-b one large one, and claude-c two a while ago.
+        let inputs = Inputs {
+            picks: vec![
+                at("claude", 10, Size::Small),
+                at("claude", 11, Size::Small),
+                at("claude", 12, Size::Small),
+                at("claude-b", 10, Size::Large),
+                at("claude-c", 300, Size::Large),
+                at("claude-c", 301, Size::Large),
+            ],
+            ..Inputs::default()
+        };
+        let pick = |extra: &str, used: [f64; 4]| {
+            let c = config(
+                &format!("[accounts]\nstrategy = \"weighted\"\n{extra}"),
+                "weight = 2",
+                "",
+                "",
+            );
+            let r = readings(&c, used);
+            let p = pick_with(&c, &r, Some(&inputs), "r", Size::Medium, None);
+            p.delegates[0].harness.clone()
+        };
+        let even = [10.0; 4];
+        // Picks per weight: claude 1.5, claude-b 1, claude-c 2.
+        assert_eq!(pick("", even), "claude-b");
+        // Units per weight: claude 1.5, claude-b 9, claude-c 18.
+        assert_eq!(pick("weigh_by = \"size\"", even), "claude");
+        // claude-c's picks fall outside two hours.
+        assert_eq!(pick("weigh_over = \"2h\"", even), "claude-c");
+        // Use per weight: claude 20, claude-b 25, claude-c 30.
+        let used = [40.0, 25.0, 30.0, 0.0];
+        assert_eq!(pick("weigh_by = \"use\"", used), "claude");
+        // A group's own setting wins over the default.
+        let group = "weigh_by = \"use\"\n[accounts.groups.claude]\nweigh_by = \"picks\"";
+        assert_eq!(pick(group, used), "claude-b");
+    }
+
+    #[test]
+    fn headroom_counts_the_plan_size_and_takes_the_most_room() {
+        // Room before the weekly stop at 90: claude 40 x 20, claude-b 80 x 1, claude-c 60 x 5.
+        let c = config(
+            "[accounts]\nstrategy = \"headroom\"",
+            "weight = 20",
+            "",
+            "weight = 5",
+        );
+        let r = readings(&c, [50.0, 10.0, 30.0, 0.0]);
+        let p = pick_with(&c, &r, None, "r", Size::Medium, None);
+        assert_eq!(chosen(&p).0, "claude");
+        assert!(chosen(&p).1.ends_with("(headroom claude)"));
+        // A plan that is not ready is out of it, however big.
+        let r = readings(&c, [95.0, 10.0, 30.0, 0.0]);
+        let p = pick_with(&c, &r, None, "r", Size::Medium, None);
+        assert_eq!(chosen(&p).0, "claude-c");
+    }
+
+    #[test]
+    fn soonest_reset_uses_the_week_that_ends_first() {
+        let c = config("[accounts]\nstrategy = \"soonest-reset\"", "", "", "");
+        let fetched = stamp(now() - minutes(1));
+        let plan = |harness: &str, session: &str, week: Option<&str>, percent: f64| {
+            json!({"harness": harness, "fetchedAt": fetched, "windows": [
+                {"id": "five_hour", "kind": "session", "percent": 1.0, "resetsAt": session},
+                {"id": "seven_day", "kind": "weekly", "percent": percent, "resetsAt": week}]})
+        };
+        let pick = |b_percent: f64| {
+            let mut r = Readings::default();
+            r.merge(&c, &json!({
+                "harnesses": [
+                    // Its session ends first, but only a week's leftover is lost for days.
+                    plan("claude", "2026-10-29T02:10:00Z", Some("2026-11-04T00:00:00Z"), 5.0),
+                    plan("claude-b", "2026-10-29T06:00:00Z", Some("2026-10-30T00:00:00Z"), b_percent),
+                    plan("claude-c", "2026-10-29T06:00:00Z", Some("2026-11-02T00:00:00Z"), 5.0),
+                ],
+                "models": {"claude": ["claude-sonnet-5-5"], "claude-b": ["claude-sonnet-5-5"], "claude-c": ["claude-sonnet-5-5"]}
+            }));
+            let p = pick_with(&c, &r, None, "r", Size::Medium, None);
+            p.delegates[0].harness.clone()
+        };
+        assert_eq!(pick(60.0), "claude-b");
+        // Once that plan reaches its stop, the next week to end takes over.
+        assert_eq!(pick(90.0), "claude-c");
+    }
+
+    #[test]
+    fn a_look_back_outside_a_minute_to_thirty_days_is_refused() {
+        for (table, bad) in [("[accounts]", "0"), ("[accounts.groups.claude]", "721h")] {
+            let text =
+                format!("version = 1\n[harnesses.claude]\n{table}\nweigh_over = \"{bad}\"\n");
+            let err = Config::parse(&text, Path::new("t.toml")).unwrap_err();
+            assert!(err.to_string().contains("weigh_over must be"), "{err}");
+        }
     }
 
     #[test]

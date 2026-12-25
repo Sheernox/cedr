@@ -382,6 +382,8 @@ pub fn run(command: BenchCommand) -> Result<ExitCode, String> {
             tasks,
             billing,
         } => {
+            cedr_route::switches::check_run(cedr_route::switches::Product::Bench)
+                .map_err(|e| e.to_string())?;
             let suite = load(&config)?;
             let mut options = options(&config)?;
             options.stop_usd = match stop_at_usd {

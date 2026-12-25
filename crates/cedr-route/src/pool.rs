@@ -38,6 +38,10 @@ pub struct Pool {
     pub summary: String,
     /// The highest percent used across usable windows; none when the state is unknown.
     pub usage: Option<f64>,
+    /// Percent points left before the nearest stop; none when the state is unknown.
+    pub room: Option<f64>,
+    /// When its weekly window resets (the first, of several), or its session one without any.
+    pub resets_at: Option<DateTime<Utc>>,
 }
 
 /// Rounds like Python's `round()` (ties to even), so tags match pickers written in Python exactly.
@@ -240,6 +244,8 @@ pub fn pool_with(
             state: State::Absent,
             summary: summary.clone(),
             usage: None,
+            room: None,
+            resets_at: None,
         };
     }
     // A key billed per token has no limit windows: always ready, with no use to balance on.
@@ -252,6 +258,8 @@ pub fn pool_with(
             state: State::Ready,
             summary: format!("{harness} api key"),
             usage: None,
+            room: None,
+            resets_at: None,
         };
     }
     let freed = readings.freed.get(&format!("{harness}/{model}")).copied();
@@ -264,6 +272,8 @@ pub fn pool_with(
         },
         summary,
         usage: refused(State::Unknown).then_some(0.0),
+        room: None,
+        resets_at: None,
     };
     let Some(entry) = readings.entries.get(harness) else {
         return unknown(format!("{harness} no reading"));
@@ -290,6 +300,8 @@ pub fn pool_with(
     let mut shown = Vec::new();
     let mut seen = BTreeSet::new();
     let mut usage: f64 = 0.0;
+    let mut room: Option<f64> = None;
+    let (mut weekly_reset, mut session_reset) = (None, None);
     for w in &entry.windows {
         let family = families.iter().find(|(id, _)| *id == w.id).map(|(_, f)| *f);
         if let Some(f) = family
@@ -311,6 +323,17 @@ pub fn pool_with(
             (State::Unknown, _) | (_, None) => "?".to_string(),
             (_, Some(p)) => {
                 usage = usage.max(p);
+                let stop = if session { t.session_out } else { t.weekly_out };
+                room = Some(room.map_or(stop - p, |r: f64| r.min(stop - p)));
+                let first = if session {
+                    &mut session_reset
+                } else {
+                    &mut weekly_reset
+                };
+                *first = match (*first, w.resets_at) {
+                    (Some(a), Some(b)) => Some(std::cmp::min::<DateTime<Utc>>(a, b)),
+                    (a, b) => a.or(b),
+                };
                 format!("{}", round_pct(p))
             }
         };
@@ -337,6 +360,10 @@ pub fn pool_with(
         state,
         summary: format!("{harness} {body}"),
         usage: (state != State::Unknown).then_some(usage),
+        room: room.filter(|_| state != State::Unknown),
+        resets_at: weekly_reset
+            .or(session_reset)
+            .filter(|_| state != State::Unknown),
     }
 }
 

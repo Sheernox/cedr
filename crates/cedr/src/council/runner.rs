@@ -103,6 +103,10 @@ pub(super) fn run(args: Args, config: Option<&Path>) -> Result<ExitCode> {
     // Apply preflight before planning so the existing vacancy policy seats spares.
     let avoid: Vec<_> = unavailable.keys().map(|h| (*h).to_owned()).collect();
     let plan = council::plan_members(&ctx, &args.route, args.size.into(), &avoid, &args.member)?;
+    // An error, not a passing or incomplete gate: CI must not read a council that never met as either.
+    if let (Some(_), Some(reason)) = (plan.pick.off, &plan.pick.reason) {
+        return Err(Error::Usage(format!("{reason}, so nothing was reviewed")));
+    }
     for warning in plan.pick.warnings.iter().skip(session.warnings.len()) {
         eprintln!("cedr: {warning}");
     }

@@ -63,7 +63,9 @@ fn serve_all(replies: Vec<(u16, String)>, machine_status: u16) -> (String, Seen,
                 auth,
                 String::from_utf8(buf).unwrap(),
             );
-            let (status, body) = if path.ends_with("/route/machine") {
+            let (status, body) = if path.contains("/switches?") {
+                (404, json!({"error": "not_found"}).to_string())
+            } else if path.ends_with("/route/machine") {
                 machine_log.lock().unwrap().push(record);
                 (
                     machine_status,
@@ -579,6 +581,119 @@ fn a_pick_starts_a_background_sync_that_sends_the_machine_snapshot() {
         ),
         (0, Some("orchestrator-only route"))
     );
+}
+
+/// Answers every request to the switches endpoint with the current (status, body), counting them.
+fn serve_switches(reply: Arc<Mutex<(u16, Value)>>) -> (String, Arc<Mutex<usize>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let asked: Arc<Mutex<usize>> = Arc::default();
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let wanted = line.contains("/switches?org=acme");
+            while line.trim() != "" {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            }
+            let (status, body) = if wanted {
+                *count.lock().unwrap() += 1;
+                reply.lock().unwrap().clone()
+            } else {
+                (500, json!({}))
+            };
+            let body = body.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    (url, asked)
+}
+
+#[test]
+fn the_organizations_switches_are_read_when_an_agent_picks_and_outlast_an_outage() {
+    let s = Scratch::new(10.0, 20.0);
+    let reply = Arc::new(Mutex::new((
+        200,
+        json!({"org": "acme", "off": ["council", "future"]}),
+    )));
+    let (url, asked) = serve_switches(reply.clone());
+    let cfg = local_config(&s, &url, "local");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, text.replace("auto = false", "auto = true")).unwrap();
+    // The background sync is not under test: a fresh stamp keeps it from starting.
+    let state = s.dir.path().join("state/cedr");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("route-sync-auto"), "").unwrap();
+    let readings = s.readings();
+    let plan = || {
+        let out = s
+            .command(&[
+                "council",
+                "plan",
+                "council",
+                "--config",
+                &cfg,
+                "--readings",
+                &readings,
+                "--format",
+                "json",
+            ])
+            .env("CEDR_API_KEY", "cedr_test")
+            .output()
+            .unwrap();
+        let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code().unwrap(), body)
+    };
+    let expire = || {
+        std::fs::write(
+            state.join("org-switches.json"),
+            std::fs::read_to_string(state.join("org-switches.json"))
+                .unwrap()
+                .replace("\"asked\":\"2", "\"asked\":\"1"),
+        )
+        .unwrap()
+    };
+
+    // The very first plan already knows, with nothing synced before it.
+    let (code, body) = plan();
+    assert_eq!((code, &body["off"]), (1, &json!("council")), "{body}");
+    assert_eq!(body["reason"], "Council is switched off for acme");
+    assert!(body["delegates"].as_array().unwrap().is_empty());
+    plan();
+    assert_eq!(*asked.lock().unwrap(), 1, "asked again within a minute");
+
+    // An outage keeps the last answer and says so.
+    *reply.lock().unwrap() = (500, json!({}));
+    expire();
+    let (code, body) = plan();
+    assert_eq!((code, &body["off"]), (1, &json!("council")));
+    assert!(
+        body["warnings"].to_string().contains("last known"),
+        "{body}"
+    );
+
+    // Switched back on, and someone who left the organization is free of its switches.
+    for back in [
+        (200, json!({"org": "acme", "off": []})),
+        (403, json!({"error": "not_a_member"})),
+    ] {
+        *reply.lock().unwrap() = (200, json!({"org": "acme", "off": ["council"]}));
+        expire();
+        assert_eq!(plan().0, 1);
+        *reply.lock().unwrap() = back;
+        expire();
+        let (code, body) = plan();
+        assert_eq!((code, &body["off"]), (0, &Value::Null), "{body}");
+    }
 }
 
 #[test]

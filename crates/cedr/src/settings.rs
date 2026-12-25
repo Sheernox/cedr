@@ -1,5 +1,5 @@
 //! The CLI's own settings in `$XDG_CONFIG_HOME/cedr/cli.toml` (docs/telemetry.md, Settings):
-//! telemetry, the install ID, whether the notice was shown, and automatic updates. Rewrites keep
+//! telemetry, the install ID, whether the notice was shown, automatic updates and product switches. Rewrites keep
 //! keys this version does not know, so an older cedr never drops a newer one's settings.
 
 use std::path::{Path, PathBuf};
@@ -126,6 +126,25 @@ impl Settings {
                 self.doc.remove("compare_budget_usd");
             }
         }
+    }
+
+    /// This machine's switch for a product (docs/switches.md). On is the default, so it leaves no key.
+    pub(crate) fn set_switch(&mut self, product: &str, on: bool) -> Result<(), String> {
+        let table = self
+            .doc
+            .entry("switches")
+            .or_insert_with(toml_edit::table)
+            .as_table_like_mut()
+            .ok_or_else(|| format!("{}: switches must be a table", path().display()))?;
+        if on {
+            table.remove(product);
+        } else {
+            table.insert(product, value(false));
+        }
+        if table.is_empty() {
+            self.doc.remove("switches");
+        }
+        Ok(())
     }
 
     pub(crate) fn set_bool(&mut self, key: &str, on: bool) {

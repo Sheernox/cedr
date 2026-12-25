@@ -160,6 +160,7 @@ $ cedr route verdict p-979e77351990 accepted
 | `cedr route pick <route>` | Choose the agent, model and effort for a kind of work |
 | `cedr route wait <route>` | Return once a plan has room for the work; `--check` only says when that should be |
 | `cedr route pools` | Show how much room each plan has left, and which ones cedr will use |
+| `cedr route accounts` | Show and set how several plans of one vendor share the work |
 | `cedr route list` | List your routes and the models each one tries |
 | `cedr route verdict <pick> <verdict>` | Record whether the work was accepted, reworked, redone or rejected |
 | `cedr route stats` | Picks and verdicts per route and model |
@@ -266,12 +267,13 @@ A suite is code: its `setup` and `test` commands run with your permissions, so r
 | --- | --- |
 | `cedr doctor` | Diagnose account setup, Route, MCP, Monitor, Sync, Guard and Compare, or one with `--product guard`; `--format json` for agents. Failures exit 1; warnings alone exit 0 |
 | `cedr mcp` | Serve the Route, Council, Sync, Monitor, Compare, Bench and Doctor tools over MCP on stdio |
+| `cedr switch [product] [on\|off]` | Turn Route, Council, Compare or Bench off everywhere on this machine, and see what your organization has off; agents respect both |
 | `cedr update` | Install the latest release now; `--check` only reports, `--auto off` stops the daily update |
 | `cedr telemetry status\|off\|on` | Show or change whether cedr sends anonymous usage data |
 
 </details>
 
-Run `cedr <command> --help` for every option, and `cedr completions bash|zsh|fish|powershell|elvish` for a shell completion script. Every config field, output shape and exit code is specified in the design docs for [Route](docs/route.md), [Council](docs/council.md), [Guard](docs/design.md), [Sync](docs/sync.md), [Monitor](docs/monitor.md), [Compare](docs/compare.md), [Bench](docs/bench.md) and [Doctor](docs/doctor.md).
+Run `cedr <command> --help` for every option, and `cedr completions bash|zsh|fish|powershell|elvish` for a shell completion script. Every config field, output shape and exit code is specified in the design docs for [Route](docs/route.md), [Council](docs/council.md), [Guard](docs/design.md), [Sync](docs/sync.md), [Monitor](docs/monitor.md), [Compare](docs/compare.md), [Bench](docs/bench.md), [Doctor](docs/doctor.md) and the on/off [switches](docs/switches.md).
 
 ## 🛡️ Check every pull request
 

@@ -1750,3 +1750,146 @@ fn wait_reads_the_plans_again_and_outlives_a_failed_read() {
     assert!(done.status.success());
     assert!(stdout(&done).starts_with("ready: review.code -> "));
 }
+
+#[test]
+fn a_product_switched_off_on_this_machine_keeps_its_work_until_it_is_back_on() {
+    let s = Scratch::new(10.0, 20.0);
+    let cfg = config().display().to_string();
+    let switch = |args: &[&str]| {
+        let out = s.cedr(&[&["switch"], args].concat());
+        assert!(out.status.success(), "{out:?}");
+        stdout(&out)
+    };
+    // The settings file holds more than switches, and keeps it.
+    let settings = s.dir.path().join("config/cedr/cli.toml");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "auto_update = false\n").unwrap();
+
+    assert_eq!(
+        switch(&["route", "off"]),
+        "Route is switched off on this machine\n"
+    );
+    let out = s.pick("review.code", &["--format", "json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let pick: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(pick["off"], "route");
+    assert_eq!(pick["reason"], "Route is switched off on this machine");
+    assert_eq!(pick["delegates"], json!([]));
+    // Waiting for a plan cannot help, so it says why at once.
+    let readings = s.readings();
+    let out = s.cedr(&[
+        "route",
+        "wait",
+        "review.code",
+        "--check",
+        "--config",
+        &cfg,
+        "--readings",
+        &readings,
+    ]);
+    assert!(stdout(&out).contains("Route is switched off"), "{out:?}");
+    // Council has a switch of its own.
+    let plan = || {
+        s.cedr(&[
+            "council",
+            "plan",
+            "council",
+            "--config",
+            &cfg,
+            "--readings",
+            &readings,
+        ])
+    };
+    assert_eq!(plan().status.code(), Some(0));
+
+    switch(&["council", "off"]);
+    let out = plan();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stdout(&out).lines().count(), 1, "{out:?}");
+    let rows: Value = serde_json::from_str(&switch(&["--format", "json"])).unwrap();
+    assert_eq!(
+        rows[0],
+        json!({"product": "route", "on": false, "machine": false, "org": null})
+    );
+    assert_eq!(rows[2]["on"], true);
+
+    switch(&["route", "on"]);
+    switch(&["council", "on"]);
+    assert_eq!(s.pick("review.code", &[]).status.code(), Some(0));
+    assert_eq!(plan().status.code(), Some(0));
+    assert_eq!(
+        std::fs::read_to_string(&settings).unwrap(),
+        "auto_update = false\n"
+    );
+}
+
+#[test]
+fn a_run_that_spends_refuses_to_start_while_its_product_is_off() {
+    let s = Scratch::new(10.0, 20.0);
+    for (product, run) in [
+        ("compare", &["compare", "run"][..]),
+        (
+            "bench",
+            &["bench", "run", "--harness", "codex", "--model", "sol"][..],
+        ),
+    ] {
+        assert!(s.cedr(&["switch", product, "off"]).status.success());
+        let out = s.command(run).current_dir(s.dir.path()).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(2), "{err}");
+        assert!(
+            err.contains("is switched off on this machine, so nothing was started"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn accounts_shows_each_plans_share_and_edits_how_they_split_work() {
+    let s = Scratch::new(10.0, 20.0);
+    let path = s.dir.path().join("routes.toml");
+    std::fs::write(&path, "version = 1\n[harnesses.claude]\n[harnesses.claude-b]\naccount = \"claude\"\n[harnesses.codex]\n").unwrap();
+    let cfg = path.display().to_string();
+    let out = s.cedr(&[
+        "route",
+        "accounts",
+        "--config",
+        &cfg,
+        "--group",
+        "claude",
+        "--strategy",
+        "weighted",
+        "--weigh-by",
+        "use",
+        "--weight",
+        "claude=7",
+        "--weight",
+        "claude-b=3",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let out = s.cedr(&["route", "accounts", "--config", &cfg, "--format", "json"]);
+    let groups: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        groups.as_array().unwrap().len(),
+        1,
+        "a lone plan shares nothing: {groups}"
+    );
+    assert_eq!(
+        (&groups[0]["strategy"], &groups[0]["weigh_by"]),
+        (&json!("weighted"), &json!("use"))
+    );
+    let shares: Vec<_> = groups[0]["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["share_pct"].clone())
+        .collect();
+    assert_eq!(shares, [70, 30]);
+
+    let before = std::fs::read_to_string(&path).unwrap();
+    let out = s.cedr(&[
+        "route", "accounts", "--config", &cfg, "--weight", "claude=0",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}

@@ -40,6 +40,8 @@ candidates = [
 
 ## Plan
 
+With Council switched off ([switches.md](switches.md)) a plan names no member, records nothing, has `"off": "council"` in its JSON and exits 1. Merging reports already written still works.
+
 `cedr council plan <route> [--size small|medium|large] [--avoid H]... [--member H/M]... [--no-record] [--format text|json|t3]` runs Route's pick on a council route (an error for any other route) and records each member's pick. Every member pick shares one new run id (route.md, History). `--no-record` records nothing, for a question that will not be merged. Text and `t3` output are the pick's, followed by `quorum <n>: <eligible> eligible, run <run>`. JSON is the pick JSON plus `"quorum": n`, `"quorum_reachable": bool` and `"run": "r-..."`. Exit 0 when the eligible members reach the quorum, 3 when some are eligible but fewer than the quorum (start them anyway; the merge will report the council incomplete), 1 when none are, 2 on error.
 
 A spare stays out unless a regular member cannot take this review. A vacancy is a regular member that takes this size but is avoided, ungranted, unresolved, or whose plan state does not take this size (including absent, not installed, conserve for this size, out). A member whose `sizes` leave out this size is not a vacancy: it chose not to review.
@@ -66,7 +68,7 @@ A spare stays out unless a regular member cannot take this review. A vacancy is 
 - Saves replies as `<out>/<harness>-<model>.md`. Characters outside ASCII letters, digits, period, underscore and hyphen are percent-encoded in filenames. Pre-existing report files are refused. If `--out` is omitted, a new temporary report directory is kept and printed on stderr.
 - Always asks for `End of review.` and merges in strict mode, recording the gate against the plan's run id, which is printed on stderr. Text, JSON, GitHub, SARIF and GitLab output match [Merge](#merge). Use `--report-json FILE` to also save the merged JSON alongside any stdout format. The file must not exist. A block with revision rounds left saves `revision-brief.md` in the output directory and prints its path on stderr. The runner leaves the change to its author.
 
-Exit codes follow merge: 0 pass, 1 block, 3 incomplete, 2 error.
+Exit codes follow merge: 0 pass, 1 block, 3 incomplete, 2 error. With Council switched off it starts nobody and exits 2 ([switches.md](switches.md)).
 
 ## GitHub Action
 

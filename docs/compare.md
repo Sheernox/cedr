@@ -144,7 +144,7 @@ Runs the suite. Progress goes to stderr, the report to stdout. Exit codes:
 - `0`: complete, and the `--fail-on` condition (default `never`) did not hold.
 - `1`: complete, and it held. `lower`: the candidate passed a smaller share of its scored trials, compared by count and not the rounded rates. `separated`: lower, and the two intervals do not overlap.
 - `3`: incomplete, whatever the counts say. A partial result never passes.
-- `2`: usage, config or I/O failure, including a refs problem found before any trial.
+- `2`: usage, config or I/O failure, including a refs problem found before any trial, and Compare switched off ([switches.md](switches.md)).
 
 Unless `--no-record`, the result is saved to `$XDG_STATE_HOME/cedr/compare/<id>.json`, including when incomplete. `--repo` sets the recorded repo name; an invalid explicit name is a usage error before any trial. `--no-push` skips automatic sending for that run; a later `cedr compare push` can still send it. `--no-record` keeps a run from being saved or sent.
 

@@ -27,6 +27,7 @@ fn doctor_json_is_read_only_and_has_stable_checks() {
         ids,
         [
             "cli.version",
+            "cli.switches",
             "key.present",
             "key.valid",
             "org.member",
@@ -61,7 +62,8 @@ fn doctor_json_is_read_only_and_has_stable_checks() {
             "compare.suite",
         ]
     );
-    assert_eq!(checks[1]["state"], "skip");
+    assert_eq!(checks[2]["id"], "key.present");
+    assert_eq!(checks[2]["state"], "skip");
     for c in checks {
         assert!(c["area"].is_string());
         assert!(c["message"].is_string());

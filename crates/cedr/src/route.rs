@@ -251,6 +251,8 @@ pub enum RouteCommand {
     Enable { route: String },
     /// Turn a route off, so its work is always kept
     Disable { route: String },
+    /// How each group of accounts shares its work; with options, change it
+    Accounts(AccountsArgs),
     /// Record a verdict on a pick
     Verdict {
         id: String,
@@ -314,6 +316,89 @@ pub enum RouteCommand {
         #[arg(long)]
         quiet: bool,
     },
+}
+
+#[derive(clap::Args)]
+pub struct AccountsArgs {
+    /// Only this account group; a strategy set without one is the default for every group
+    #[arg(long)]
+    group: Option<String>,
+    #[arg(long, value_parser = ["balanced", "fill-first", "round-robin", "weighted", "headroom", "soonest-reset"])]
+    strategy: Option<String>,
+    /// What weighted counts against each weight
+    #[arg(long, value_parser = ["picks", "size", "use"])]
+    weigh_by: Option<String>,
+    /// How far back weighted counts picks, from 1m to 720h
+    #[arg(long, value_name = "SPAN")]
+    weigh_over: Option<String>,
+    /// An account's share under weighted, or plan size under headroom, 1 to 1000; repeatable
+    #[arg(long, value_name = "HARNESS=N", value_parser = harness_number)]
+    weight: Vec<(String, i64)>,
+    /// An account's place under fill-first, higher first; repeatable
+    #[arg(long, value_name = "HARNESS=N", value_parser = harness_number, allow_hyphen_values = true)]
+    priority: Vec<(String, i64)>,
+    #[arg(long, value_enum, default_value_t = ListFormat::Text)]
+    format: ListFormat,
+}
+
+fn harness_number(text: &str) -> std::result::Result<(String, i64), String> {
+    let bad = || format!("{text:?} is not <harness>=<whole number>");
+    let (harness, n) = text.split_once('=').ok_or_else(bad)?;
+    Ok((harness.to_string(), n.parse().map_err(|_| bad())?))
+}
+
+/// `route accounts`: the groups as a pick sees them now, or an edit to how they share.
+fn accounts(args: &AccountsArgs, config: Option<&Path>) -> Result<ExitCode> {
+    let edit = edit::AccountsEdit {
+        group: args.group.as_deref(),
+        strategy: args.strategy.as_deref(),
+        weigh_by: args.weigh_by.as_deref(),
+        weigh_over: args.weigh_over.as_deref(),
+        weights: &args.weight,
+        priorities: &args.priority,
+    };
+    if let Some(change) = edit.describe() {
+        return apply_edit(config, &change, |text| edit::set_accounts(text, &edit));
+    }
+    let mut session = open(config, None, None)?;
+    session.accounts.read_picks(&history::default_path())?;
+    let groups = session.context().account_groups(args.group.as_deref())?;
+    match args.format {
+        ListFormat::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&groups).expect("groups serialize")
+        ),
+        ListFormat::Text => {
+            for g in &groups {
+                let weighing = if g.strategy == "weighted" {
+                    format!(" by {} over {}", g.weigh_by, g.weigh_over)
+                } else {
+                    String::new()
+                };
+                println!("{}: {}{weighing}", g.group, g.strategy);
+                for a in &g.accounts {
+                    println!(
+                        "  {} {}{} weight {} ({}%) priority {} picks {}{}",
+                        a.harness,
+                        a.state.as_str(),
+                        if a.paused { ", paused" } else { "" },
+                        a.weight,
+                        a.share_pct,
+                        a.priority,
+                        a.picks,
+                        a.resets_at
+                            .as_ref()
+                            .map(|at| format!(" resets {at}"))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+            if groups.is_empty() {
+                println!("No account group has two plans; see docs/route.md, Accounts");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Edits the routes.toml in use and reports the change (docs/route.md, Editing).
@@ -962,6 +1047,7 @@ pub fn run(command: RouteCommand, config: &ConfigArg) -> Result<ExitCode> {
             }
             Ok(print_pick(&p, format))
         }
+        RouteCommand::Accounts(args) => accounts(&args, config),
         RouteCommand::Wait(args) => wait(&args, config),
         RouteCommand::Uncool { harness } => {
             let was = uncool(config, &harness)?;
@@ -1457,6 +1543,23 @@ fn sync(config: Option<&Path>, push: bool, pull: bool, quiet: bool) -> Result<Op
                 "{}'s plan does not include saved routes (Pro and up)",
                 settings.org
             )),
+        }
+    }
+    if pull {
+        let (switches, unread) =
+            cedr_route::switches::load(Some(&settings), cedr_route::switches::Ask::Now)?;
+        for product in cedr_route::switches::Product::ALL {
+            if switches.org_off(product).is_some() {
+                say(format!(
+                    "{} is switched off for {}",
+                    product.title(),
+                    settings.org
+                ));
+            }
+        }
+        // The routes were pulled, so an unread switch is worth saying but not failing.
+        if let Some(w) = unread.filter(|_| !quiet) {
+            eprintln!("cedr: {w}");
         }
     }
     if !push {

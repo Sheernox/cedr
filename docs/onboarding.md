@@ -12,7 +12,7 @@ One failed step leaves the remaining steps available. Exit 0 means setup or prev
 
 ## Daily status
 
-`cedr status [--format text|json]` shows local usage and repository state. It updates the local Monitor store from agent logs and cached plan readings. It makes no network requests, runs no vendor probes and writes no configuration.
+`cedr status [--format text|json]` shows local usage, repository state and the products that are [switched off](switches.md). It updates the local Monitor store from agent logs and cached plan readings. It makes no network requests, runs no vendor probes and writes no configuration.
 
 - **Limits.** The window with the highest known usage for each plan in Monitor, excluding windows whose known reset has passed. These are last recorded values.
 - **Spend.** API-equivalent cost in USD from local midnight and over the last seven days, plus any models Monitor could not price.

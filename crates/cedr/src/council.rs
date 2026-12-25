@@ -417,6 +417,9 @@ pub fn run(command: CouncilCommand, config: &route::ConfigArg) -> Result<ExitCod
             } else {
                 // The plan's own readiness decides the exit code below, not the pick's.
                 let _ = print_pick(&plan.pick, format);
+                if plan.pick.off.is_some() {
+                    return Ok(ExitCode::from(1));
+                }
                 for warning in plan.pick.warnings.iter().skip(session.warnings.len()) {
                     println!("warning: {warning}");
                 }

@@ -581,7 +581,7 @@ impl RouteServer {
     }
 
     #[tool(
-        description = "Pick the harness, model and effort for a route. The brief must start with the returned tag."
+        description = "Pick the harness, model and effort for a route. The brief must start with the returned tag. With `off` set, a person switched the product off: keep the work."
     )]
     async fn route_pick(&self, Parameters(a): Parameters<PickArgs>) -> CallToolResult {
         let me = self.clone();
@@ -684,7 +684,7 @@ impl RouteServer {
     }
 
     #[tool(
-        description = "Name the council members to start for a council route, with its quorum, fixes, advisory, rounds and spare assignments. Named members disable spares. Each member's brief must start with its tag. In T3 Code, start each member with delegate_task, passing its t3 object as the target."
+        description = "Name the council members to start for a council route, with its quorum, fixes, advisory, rounds and spare assignments. Named members disable spares. Each member's brief must start with its tag. In T3 Code, start each member with delegate_task, passing its t3 object as the target. With `off` set, a person switched councils off: run none."
     )]
     async fn council_plan(&self, Parameters(a): Parameters<PlanArgs>) -> CallToolResult {
         let me = self.clone();
@@ -856,7 +856,7 @@ impl RouteServer {
 
 #[tool_handler(
     name = "cedr",
-    instructions = "Cedr Route: before delegating work, call route_pick and start the brief with the returned tag. After checking the delegate's work, record its verdict once: route_verdict, or `cedr route verdict` if your own workflow already runs it."
+    instructions = "Cedr Route: before delegating work, call route_pick and start the brief with the returned tag. After checking the delegate's work, record its verdict once: route_verdict, or `cedr route verdict` if your own workflow already runs it. A reply with `off` set means the person switched that product off: do the work yourself without it, say so once, and never switch it back on or work around it."
 )]
 impl ServerHandler for RouteServer {}
 

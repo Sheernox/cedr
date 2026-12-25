@@ -100,7 +100,7 @@ A visual task has `kind: "visual"`, `gates: [{"id", "passed", "detail"}]` and `a
 - `cedr bench export <ID>... --out DIR`: writes `results.json` and screenshots under `shots/<id>/<task>/`, for publishing.
 - `cedr bench push [ID]... [--org ORG] [--config PATH] [--dry-run] [--format text|json]`: explicitly sends saved measurements to an organization, as described below.
 
-Exit codes follow Compare: 0 complete, 3 incomplete, 2 usage or I/O. There is no `--fail-on`: Bench reports, it does not gate.
+Exit codes follow Compare: 0 complete, 3 incomplete, 2 usage or I/O, or Bench switched off ([switches.md](switches.md)). There is no `--fail-on`: Bench reports, it does not gate.
 
 `cedr bench review ID --clean --note "Read each saved patch; ordinary application code"` records a person's audit of a flagged run. Use `--tampered` instead to keep it ineligible. Exactly one verdict and a single-line, nonblank note of 1-500 characters are required. Runs without signals cannot be reviewed. A later review replaces the earlier review atomically. `show` prints signals, the review, saved patch paths and review instructions when needed.
 
