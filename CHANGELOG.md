@@ -2,6 +2,44 @@
 
 Every release of the `cedr` CLI, newest first. The GitHub release notes for a version are its entry here. The design contracts are [docs/route.md](docs/route.md) (Route and the MCP server), [docs/council.md](docs/council.md) (Council), [docs/design.md](docs/design.md) (Guard), [docs/sync.md](docs/sync.md) (Sync), [docs/monitor.md](docs/monitor.md) (Monitor), [docs/compare.md](docs/compare.md) (Compare), [docs/bench.md](docs/bench.md) (Bench), [docs/doctor.md](docs/doctor.md), [docs/update.md](docs/update.md) and [docs/telemetry.md](docs/telemetry.md); the user guides are at [cedr.dev/docs](https://cedr.dev/docs).
 
+## v0.24.0 (2026-12-25)
+
+<img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.24.0.png" alt="cedr v0.24.0: on and off" width="770">
+
+**v0.24.0** · 5 changes from 1 contributor
+
+### Highlights
+**`cedr switch council off` turns a whole product off.** Route, Council, Compare and Bench each have a switch for this machine, and an organization can switch the same ones off for all of its machines. Agents are told the product is off and carry on without it, with no change to your routes or instructions. `cedr switch` shows what is off and where. See [docs/switches.md](docs/switches.md).
+
+**Two new ways to share work between accounts.** `headroom` sends each task to the plan with the most room before its stop, counting the plan's size. `soonest-reset` uses the plan whose weekly window resets first, so its room is used before it is lost. See [docs/route.md](docs/route.md), Accounts.
+
+**Weighted shares split more than task counts.** Set `weigh_by` to `picks`, `size` (small 1, medium 3, large 9) or `use` (the plan's own use, the same on every machine), and `weigh_over` to how far back picks count, from a minute to 30 days.
+
+**`cedr route accounts` shows and sets how accounts share work.** It lists each plan's state, weight, share, picks and reset. For example, `cedr route accounts --group claude --strategy weighted --weight claude=70 --weight claude-work=30` sets a 70/30 split.
+
+### Features
+- **Pick JSON:** `off` names the product that is switched off (null otherwise), on `cedr route pick`, `cedr council plan` and their MCP tools.
+- **Status and Doctor:** `cedr status` lists what is off, and `cedr doctor` has a `cli.switches` check.
+- **Exit codes:** `cedr council run`, `cedr compare run` and `cedr bench run` exit 2 while their product is off, so CI never reads a missing council as a pass.
+
+### Fixes
+- **Hook scripts:** Guard pins hook scripts whose paths have spaces.
+- **Plan use after a rest:** ending an account's rest keeps its last use reading.
+- **`cedr route wait`:** the predicted reset skips windows that already take the work.
+
+<details>
+<summary>Full changelog</summary>
+
+#### What's Changed
+* fix: pin hook scripts with spaces and keep plan use when a rest ends
+* fix(route): keep the windows that already take the work when predicting a reset
+* feat: switch products off and share accounts by size, use or reset
+* fix(route): keep side by side picks from failing on the switches file
+* chore(release): product switches and account balancing in cedr 0.24.0
+
+**Full Changelog**: https://github.com/Sheernox/cedr/compare/v0.23.0...v0.24.0
+</details>
+
 ## v0.23.0 (2026-12-22)
 
 <img src="https://raw.githubusercontent.com/Sheernox/cedr/main/assets/releases/v0.23.0.png" alt="cedr v0.23.0: live limits" width="770">
