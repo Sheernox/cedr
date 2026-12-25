@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -164,7 +165,10 @@ impl Cached {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io_err(dir))?;
         }
-        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        // MCP calls run side by side in one process, so each write needs a file of its own.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let write = WRITES.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp.{}.{write}", std::process::id()));
         std::fs::write(
             &tmp,
             serde_json::to_string(self).expect("switches serialize"),
@@ -325,5 +329,25 @@ mod tests {
         assert!(!asked(30).due(now));
         assert!(asked(61).due(now));
         assert!(asked(-3600).due(now));
+    }
+
+    #[test]
+    fn answers_written_side_by_side_never_fail_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("org-switches.json");
+        let answer = Cached {
+            org: "acme".into(),
+            url: "https://api.example/v1".into(),
+            off: vec!["council".into()],
+            asked: "2026-12-25T00:00:00Z".into(),
+        };
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| (0..50).for_each(|_| answer.write(&path).unwrap()));
+            }
+        });
+        let kept: Cached = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(kept.products(), BTreeSet::from([Product::Council]));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
